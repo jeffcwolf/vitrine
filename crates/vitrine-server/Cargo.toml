@@ -4,8 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-thiserror = { workspace = true }
+axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+vitrine-types = { workspace = true }
 
 [dev-dependencies]
+reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
+tempfile = "3"
