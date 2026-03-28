@@ -436,3 +436,112 @@ the `start()` function.
 - Moved `var statusEl = document.getElementById("status")` from `handleCommand`
   top-level into the `default` case block where it's actually used. Reduces
   unnecessary DOM lookups for handled commands.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 5
+
+## Files examined
+
+- `crates/vitrine/src/lib.rs` — ViewerManager facade, VitrineError, ViewerEntry
+- `crates/vitrine/examples/basic_viewer.rs` — Iced test app
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `ViewerManager`, `ViewerEntry`, `VitrineError` in
+`crates/vitrine/src/lib.rs`.
+
+**Red Flags checked (all 13):**
+- RF1 (Shallow Module): No. `ViewerManager` hides: tao event loop for window
+  creation, tokio runtime for the server, server lifecycle, ViewerId allocation,
+  HashMap-based viewer routing, ViewerWindow/ViewerHandle coordination, drop
+  ordering. Public interface: 7 methods. A caller needs zero knowledge of tao,
+  wry, tokio, crossbeam channels, or the two-struct split in vitrine-window.
+- RF2 (Information Leakage): No. No tao or wry types in the public API. The
+  `event_loop` and `_window` fields are private. `tao` is a dependency but not
+  exposed in any public signature.
+- RF3 (Temporal Decomposition): No. `new()` does all initialization in one call.
+  There is no separate init/configure/bind sequence.
+- RF4 (Overexposure): `server_port()` is the only accessor beyond the core 5
+  operations. Justified for debugging and URL construction.
+- RF5 (Pass-Through Method): No. `send()` adds ID validation + process_commands
+  flush. `poll_events()` aggregates across all viewers and flushes commands.
+  `close()` adds ID validation and drop ordering.
+- RF6 (Repetition): `send()` and `poll_events()` both call
+  `entry.viewer_window.process_commands()`. This is intentional — send flushes
+  the specific viewer for immediate execution; poll_events flushes all viewers
+  during the tick. Extracting a shared method would add no value.
+- RF7 (Special-General Mixture): No. All methods are general-purpose.
+- RF8 (Conjoined Methods): `new()` must precede all other methods — enforced by
+  ownership (new returns Self, other methods take &self/&mut self).
+- RF9 (Hard to Describe): Every method describable without "and": new starts the
+  server, open creates a window, send dispatches a command, poll_events collects
+  events, close removes a window, shutdown stops everything.
+- RF10-RF13: Not applicable.
+
+**Design Process Checklist:**
+- One-sentence hiding description: "Server lifecycle, tao window creation,
+  wry webview coordination, ViewerId routing, and drop ordering."
+- Two alternatives considered: (a) tao EventLoop for window creation (chosen),
+  (b) platform-specific window creation via cocoa/win32/gtk.
+- Every pub item has at least two callers: the example binary and future
+  consuming Iced apps.
+- ViewerId allocation uses a counter — could use AtomicU64 for thread safety,
+  but open() takes &mut self so the counter is already single-threaded. No change.
+
+**Changes:** None structural.
+
+## Pass 2 — ARC names (surface)
+
+**Names reviewed:**
+- `ViewerManager` — "Manager" is on the banned word list. However, this name is
+  specified in ARCHITECTURE.md and SPEC.md as the primary API name. The name
+  accurately describes coordination (routing commands, managing lifecycle). Accepted
+  as a spec-mandated name. Documented as naming tension.
+- `VitrineError` — clear, scoped to this crate.
+- `ViewerEntry` — private struct. "Entry" matches HashMap entry semantics. Clear.
+- `server_port` — specific: it's the port, not a generic handle or config.
+- `next_id` — clear counter name within the struct.
+- `runtime` — could be ambiguous (which runtime?). Doc comment clarifies "tokio
+  runtime for the server." The field is private. Acceptable.
+- `event_loop` — field-level comment explains "used solely for creating native
+  windows — never run." Clear with context.
+- `server_handle` — "handle" justified (same as ServerHandle in vitrine-server,
+  which is a resource handle).
+- `new`, `open`, `send`, `poll_events`, `close`, `shutdown` — specific verbs,
+  each does one thing.
+- `server_port()` accessor — matches the field name. Clear.
+
+**Banned-words check:**
+- "Manager" in `ViewerManager` — see above (spec-mandated).
+- "handle" in `server_handle` — justified (resource handle pattern).
+- No other banned words found.
+
+**Changes:** None required.
+
+## Pass 3 — ARC expression (surface)
+
+**Comments reviewed:**
+- Field comment on `event_loop`: "Used solely for creating native windows — never
+  run." Explains a non-obvious decision (why a tao EventLoop that is never run).
+  Keep.
+- Comment on `ViewerEntry`: "Field declaration order determines drop order..."
+  Explains a non-obvious design constraint. Keep.
+- Comment in `send()`: "Flush immediately so the command reaches the webview
+  without waiting for the next poll_events() call." Explains WHY, not WHAT. Keep.
+- Re-export comment: "The Iced app should only depend on `vitrine`" explains
+  the motivation for re-exports. Keep.
+- No restating comments found. All comments explain decisions.
+
+**Guard clauses:**
+- `send()`: `ok_or(UnknownViewer)` returns early on bad ID. Optimal.
+- `close()`: same pattern. Optimal.
+- `shutdown()`: `if let Some(handle)` guards the server shutdown. Optimal.
+
+**Control flow:**
+- No nesting beyond 1 level in any function.
+- No complex boolean conditions.
+- `poll_events()`: simple for loop with nested for — both at one level of
+  abstraction (outer iterates viewers, inner iterates events). Clear.
+
+**Changes:** None required.

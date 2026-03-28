@@ -266,12 +266,15 @@ pub enum ServerError {
 pub struct ViewerManager { /* ... */ }
 
 impl ViewerManager {
-    /// Initialize the viewer subsystem: start the local server and prepare
-    /// for opening viewer windows.
+    /// Start the local HTTP server and prepare for opening viewer windows.
     ///
-    /// The cache directory is used for tile pyramids and rasterized PDF pages.
+    /// Creates a dedicated tokio runtime for the server, starts it on
+    /// `127.0.0.1` with an OS-assigned port, and initializes the platform
+    /// event loop for native window creation. Synchronous — safe to call
+    /// from an Iced update handler.
+    ///
     /// Returns `Err` if the local server cannot start.
-    pub async fn init(cache_dir: PathBuf) -> Result<Self, VitrineError>;
+    pub fn new(config: ServerConfig) -> Result<Self, VitrineError>;
 
     /// Open a new viewer window and return its unique identifier.
     ///
@@ -296,7 +299,11 @@ impl ViewerManager {
     pub fn close(&mut self, id: ViewerId) -> Result<(), VitrineError>;
 
     /// Shut down the viewer subsystem: close all windows and stop the server.
-    pub async fn shutdown(self);
+    /// Synchronous — blocks on the internal runtime to stop the server.
+    pub fn shutdown(self);
+
+    /// The port the local HTTP server is listening on.
+    pub fn server_port(&self) -> u16;
 }
 
 /// Errors from the Vitrine facade.
@@ -307,6 +314,8 @@ pub enum VitrineError {
     Window(WindowError),
     /// The specified ViewerId does not correspond to an open window.
     UnknownViewer(ViewerId),
+    /// The internal async runtime could not be created.
+    Runtime(std::io::Error),
 }
 ```
 

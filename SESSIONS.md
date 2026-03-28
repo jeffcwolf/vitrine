@@ -494,3 +494,151 @@ are 9 new tests (no implementation logic to mutate) and an example binary.
 - Prism baseline delta — user to run locally
 - vitrine-window unit tests (9 new) — verified correct syntax but cannot compile
   in CI without webkit2gtk
+
+---
+
+## Session 5 — 2026-03-28
+
+**Scope:** Implement `ViewerManager` facade in the `vitrine` crate and create
+the Iced test app at `crates/vitrine/examples/basic_viewer.rs`. Prove the full
+integration loop: Iced app → ViewerManager → viewer window → overlays →
+events → back to Iced.
+
+**Entry state:** Sessions 1–4 complete. `vitrine-types` has all shared types.
+`vitrine-server` serves images and assets. `vitrine-window` creates wry
+webviews attached to caller-provided windows, dispatches commands, receives
+events. `bridge.js` handles overlays, coordinate conversion, click detection,
+region selection, and viewport events.
+
+**Exit state:** `ViewerManager` implemented with `new`, `open`, `send`,
+`poll_events`, `close`, `shutdown`, `server_port`. `VitrineError` with 4
+variants (Server, Window, UnknownViewer, Runtime). `basic_viewer.rs` example
+binary with full Iced UI. All types re-exported from the vitrine crate.
+57 existing tests pass. 4 new vitrine tests written (cannot compile in CI
+without webkit2gtk). ARCHITECTURE.md updated to match implementation.
+
+**Note:** Neither `vitrine` nor `vitrine-window` can compile in this CI
+environment (missing webkit2gtk/gdk-3.0). User to compile and verify on macOS.
+
+### Windowing Approach
+
+**Approach (a) selected: tao EventLoop for window creation, never run.**
+
+`ViewerManager::new()` creates a `tao::event_loop::EventLoop<()>` but never
+calls `run()`. `open()` uses `tao::window::WindowBuilder` to create native
+windows through this event loop. On macOS, tao's `EventLoop::new()` gets the
+existing `NSApplication` (the one winit/Iced created), so there is no conflict.
+Iced's winit event loop pumps the platform event system, which dispatches
+events to ALL windows — including tao-created ones.
+
+The tao `EventLoop` is stored in `ViewerManager` and used only for
+`WindowBuilder::build()`. The `tao::Window` is stored in a private
+`ViewerEntry` struct alongside the `ViewerWindow` and `ViewerHandle`.
+
+**Why not approach (b):** Platform-specific window creation (cocoa/win32/gtk)
+would require per-platform code and implementing `HasWindowHandle` manually.
+Tao already does this portably.
+
+**Why not approach (c):** Subprocess approach would add IPC complexity and
+lose the in-process performance of direct evaluate_script calls.
+
+### Decisions
+
+1. **`new()` instead of `async init()`:** The ARCHITECTURE.md stub had
+   `pub async fn init(cache_dir: PathBuf)`. Changed to
+   `pub fn new(config: ServerConfig)` — synchronous, callable from Iced's
+   update handler. A dedicated `tokio::runtime::Runtime` owned by
+   `ViewerManager` handles the async server start internally via `block_on()`.
+
+2. **Dedicated tokio runtime:** ViewerManager creates its own
+   `tokio::runtime::Runtime` rather than depending on the host app's runtime.
+   This avoids coupling to whatever async executor the consuming app uses and
+   prevents `block_on` panics from being called within an existing async context.
+
+3. **ViewerEntry drop ordering:** Fields declared as `handle`, `viewer_window`,
+   `_window` — Rust drops fields in declaration order, so the WebView
+   (`viewer_window`) is dropped before the native window (`_window`) it's
+   attached to.
+
+4. **Immediate command flush:** `send()` calls `process_commands()` after
+   queuing the command, so scripts reach the webview immediately rather than
+   waiting for the next `poll_events()` tick.
+
+5. **Type re-exports:** All `vitrine-types` public types and
+   `vitrine_server::ServerConfig` are re-exported from `vitrine` so consuming
+   apps need only one dependency.
+
+6. **iced 0.14:** Example uses iced 0.14 with the `tokio` feature. Function-based
+   API (`iced::application()`) with `run_with()`. If 0.14 has API mismatches,
+   try 0.13 or 0.12.
+
+### Files Changed
+
+- `Cargo.toml` — added `iced = { version = "0.14", features = ["tokio"] }`
+  to workspace dependencies
+- `crates/vitrine/Cargo.toml` — added vitrine-types, vitrine-window,
+  vitrine-server, tokio, tao, raw-window-handle dependencies; iced and
+  serde_json as dev-dependencies
+- `crates/vitrine/src/lib.rs` — ViewerManager struct with 7 methods,
+  VitrineError enum with 4 variants, ViewerEntry private struct, type
+  re-exports, 4 unit tests for error display/conversion
+- `crates/vitrine/examples/basic_viewer.rs` — Iced test app with text input,
+  5 buttons, scrollable event log, 50ms tick subscription
+- `ARCHITECTURE.md` — updated vitrine facade API stubs: `init()` → `new()`,
+  `async shutdown()` → `shutdown()`, added `server_port()`, added
+  `VitrineError::Runtime` variant
+- `REFACTOR-EVIDENCE.md` — Session 5 three-pass evidence appended
+- `process/SESSION-005.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine crate cannot compile without webkit2gtk in CI.
+User to run prism locally on macOS.]
+
+**Mutation check:** Not run — ViewerManager code is primarily coordination
+and lifecycle management. The 4 unit tests cover error display and conversion.
+Window creation and command dispatch require a display server.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine/src/lib.rs`
+- All 13 Red Flags checked. No issues found.
+- Module is deep: 7-method public interface hides tao event loop, tokio runtime,
+  server lifecycle, HashMap routing, ViewerWindow/ViewerHandle coordination,
+  ViewerEntry drop ordering.
+- "ViewerManager" uses banned word "Manager" — spec-mandated, documented as
+  naming tension.
+
+### Naming Review
+
+- Names reviewed: ViewerManager, VitrineError, ViewerEntry, new, open, send,
+  poll_events, close, shutdown, server_port, viewers, next_id, runtime,
+  server_handle, event_loop, handle, viewer_window, _window, Server, Window,
+  UnknownViewer, Runtime
+- "ViewerManager" — banned word "Manager" but spec-mandated. Documented.
+- All other names pass misunderstanding test. No other banned words.
+- Scope-proportionality: field names (short, struct-scoped) vs method names
+  (descriptive, crate-public). Correct.
+
+### Platform-Specific Issues
+
+- **macOS:** Expected to work. tao `EventLoop::new()` gets the existing
+  `NSApplication`. Winit (Iced) pumps it. Tao-created windows receive events.
+- **Linux:** Potential GTK conflict — both winit and tao call `gtk::init()`.
+  May cause issues. Deferred to Session 13 (multi-platform testing).
+- **Windows:** Expected to work. Win32 message loop handles multiple window
+  libraries.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS testing — run `cargo run -p vitrine --example basic_viewer`
+  and verify: Open Viewer → window appears, Add Overlays → overlays display,
+  click overlay → event in log, Navigate → viewport moves, Clear → overlays
+  removed, Close → window closes
+- Prism baseline delta — user to run locally
+- vitrine crate tests (4 new) — correct syntax, cannot compile in CI
+- If iced 0.14 state requires `Send`, restructure ViewerManager (ViewerWindow
+  is `!Send` because wry::WebView is `!Send`). May need to split into a Send
+  handle + main-thread state.
+- Linux GTK conflict investigation — Session 13

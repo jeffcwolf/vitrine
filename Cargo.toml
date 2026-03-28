@@ -24,6 +24,7 @@ crossbeam-channel = "0.5"
 raw-window-handle = "0.6"
 wry = "0.54"
 tao = "0.34"
+iced = { version = "0.14", features = ["tokio"] }
 
 [workspace.lints.clippy]
 all = "warn"
