@@ -319,3 +319,120 @@ the `start()` function.
 **Changes:**
 - Removed `let ipc_event_tx = event_tx;` redundant rename in
   `ViewerWindow::new()` — moved `event_tx` directly into closure.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 4
+
+## Files examined
+
+- `assets/bridge.js` — full overlay rendering system, coordinate conversion,
+  command handlers, event handlers, hit testing, region selection
+- `crates/vitrine-window/src/lib.rs` — 9 new IPC tests for overlay commands/events
+- `crates/vitrine-window/examples/wry_test.rs` — overlay demo binary
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `assets/bridge.js` (entire file, ~940 lines).
+
+**Findings:**
+- `bridge.js` is a deep module: hides coordinate conversion (ADR-004), canvas
+  lifecycle, OSD event wiring, hit testing with tolerance, region selection
+  state machine, and highlight fade animation behind two entry points
+  (`handleCommand` and `sendEvent`). The consumer (Rust `evaluate_script`)
+  sees only `handleCommand(json)`.
+- Each function does one thing: `drawRect` draws rectangles, `hitTestGeometry`
+  tests geometry, `normalizedToViewport` converts coordinates. No "and" in any
+  description.
+- No shallow wrappers: every function adds real logic beyond forwarding.
+- No pass-through methods.
+- No temporal decomposition: the overlay lifecycle (add → draw → hit-test →
+  remove) is driven by commands, not by sequential stages.
+- No repeated logic: the draw functions share a fill-then-stroke pattern but
+  each operates on different canvas API calls (fillRect vs arc vs moveTo/lineTo).
+  Not worth extracting.
+
+**Red Flags checked:**
+- RF1 (Shallow Module): No. The module hides significant complexity.
+- RF2 (Information Leakage): Coordinate math is entirely in bridge.js (ADR-004).
+  No coordinate conversion exists in Rust code.
+- RF3 (Temporal Decomposition): No. Functions are organized by responsibility.
+- RF4 (Overexposure): Only `handleCommand` and `sendEvent` are on `window`.
+  All other functions are file-scoped.
+- RF5 (Pass-Through): None.
+- RF6 (Repetition): Minor fill-then-stroke pattern in draw functions — acceptable.
+- RF7 (Special-General Mixture): No. All functions are general-purpose overlay
+  operations.
+- RF8 (Conjoined Methods): `setupOverlayCanvas` must be called before
+  `redrawOverlays`, but this is enforced by `loadImage` calling setup exactly once.
+- RF9-13: No issues.
+
+**Changes:**
+- None structural. Module is well-organized.
+
+## Pass 2 — ARC names (surface)
+
+**Names reviewed:** 35+ function names, all variable names in each function.
+
+**Misunderstanding test applied to:**
+- `imageAspectRatio` — returns height/width. Could be confused with width/height?
+  No: documented in JSDoc and the only caller is coordinate conversion which
+  uses it correctly. The convention (h/w) matches OSD's native system.
+- `normalizedToViewport` / `viewportToNormalized` — direction is clear from name.
+- `normalizedToCanvasPixel` / `canvasPixelToNormalized` — clear.
+- `hitTestOverlays` — "hit test" is standard UI terminology. Clear.
+- `pixelToNormalizedTolerance` — converts a pixel tolerance value to normalized
+  coordinate tolerance. Clear.
+- `pointInPolygon` — standard algorithm name. Clear.
+- `emitViewportChanged` — "emit" = sends an event. Clear.
+- `setupInteractionHandlers` — sets up click and region selection. "Interaction"
+  is a slight umbrella term but acceptable since the function's scope is narrow
+  (one MouseTracker with four handlers).
+- `_regionSelecting`, `_regionStart`, `_regionCurrent` — state names for the
+  region selection state machine. Clear.
+- `_highlights` — active highlight animations. Clear.
+
+**Banned words check:**
+- No `get`, `process`, `handle`, `data`, `info`, `item`, `flag`, `check`,
+  `manager`, `helper`, `utils` used as standalone names.
+- `handleCommand` — "handle" is the established name from Session 3; it's the
+  IPC dispatch entry point. Renaming would break the contract with
+  `wrap_command_as_script` in Rust. Keeping.
+
+**Changes:**
+- Renamed `tolNormC` → `toleranceNorm` in hitTestGeometry Circle case.
+  The `C` suffix was a workaround for `var` scoping, not a meaningful name.
+
+## Pass 3 — ARC expression (surface)
+
+**Comments reviewed:**
+- File header: explains coordinate convention (ADR-004), contract, IPC direction.
+  This is a "why" comment. Keep.
+- Section headers (`// Overlay storage`, `// Coordinate conversion`, etc.):
+  Director comments for navigation. Keep.
+- `// Iterate in reverse so topmost overlays are tested first`: explains a
+  non-obvious decision. Keep.
+- `// Only emit if the selection has meaningful area`: explains the 0.001
+  threshold. Keep.
+- `// Shift+drag starts region selection`: decision comment. Keep.
+- `// Fade out over the duration using steps`: explains the setInterval approach
+  vs CSS transition. Keep.
+- No restating comments found.
+
+**Guard clauses:**
+- `sendEvent`: guard on `window.ipc` existence. Already optimal.
+- `loadImage`: guard on missing source, returns early. Already optimal.
+- `navigateTo`: guard on missing viewer and missing region. Already optimal.
+- `normalizedToCanvasPixel`/`canvasPixelToNormalized`: guard on missing viewport.
+  Already optimal.
+
+**Control flow:**
+- No nesting beyond 2 levels anywhere.
+- All boolean conditions are positive.
+- `pointInPolygon` uses the standard ray-casting algorithm — intentionally dense
+  but well-documented with JSDoc.
+
+**Changes:**
+- Moved `var statusEl = document.getElementById("status")` from `handleCommand`
+  top-level into the `default` case block where it's actually used. Reduces
+  unnecessary DOM lookups for handled commands.

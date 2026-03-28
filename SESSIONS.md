@@ -370,3 +370,127 @@ neither of which can be mutation-tested without a display server.
 - Prism baseline delta — user to run locally
 - `WindowError::ScriptEvaluation` — evaluate whether `process_commands` should
   report per-script errors (currently silently dropped, matching Session 3 behavior)
+
+---
+
+## Session 4 — 2026-03-28
+
+**Scope:** Implement the overlay rendering system and interactive events in
+`bridge.js` — canvas overlay drawing, coordinate conversion between normalized
+and OSD viewport systems, click detection, region selection, viewport change
+events. Update the test binary to exercise overlays.
+
+**Entry state:** Sessions 1–3b complete. `vitrine-types` has all shared types
+(45 tests). `vitrine-server` serves health, raw images, and embedded assets.
+`vitrine-window` creates a wry webview, dispatches commands via `evaluate_script`,
+receives events via `postMessage`. `viewer.html` loads OSD on first `LoadImage`
+command. The test binary (`wry_test.rs`) opens a window and displays a zoomable
+image. All compiles and runs on macOS.
+
+**Exit state:** `bridge.js` fully implements the overlay rendering system:
+- Canvas overlay positioned over OSD viewer, sized to match container, redraws
+  on viewport update/resize/animation-finish events.
+- Coordinate conversion between normalized (0.0–1.0), OSD viewport, and canvas
+  pixel coordinate systems. Round-trip self-test validates correctness (SPEC Risk 3).
+- `AddOverlay`, `AddOverlays`, `RemoveOverlay`, `ClearOverlays` command handlers
+  managing an in-memory overlay array with rect/circle/polygon drawing.
+- `NavigateTo` converts normalized region to OSD viewport rect and calls fitBounds.
+- `HighlightRegion` creates a temporary highlight with fade-out animation.
+- `OverlayClicked` event via OSD MouseTracker with hit testing (tolerance-aware).
+- `RegionSelected` event via shift+drag with rubber-band visual feedback.
+- `ViewportChanged` event debounced at 300ms on animation-finish.
+- `ImageLoaded` event emitted on OSD open with image dimensions.
+- Test binary (`wry_test.rs`) runs a demo sequence: adds 3 overlays (rect, circle,
+  triangle), navigates to a region, highlights it, then clears all overlays.
+- 9 new Rust IPC tests for overlay command serialization and event parsing.
+
+**Note:** vitrine-window could not be compiled in CI (no webkit2gtk/gdk-3.0).
+User to compile and verify on macOS. 57 tests passing in CI (45 types + 12 server).
+
+### Decisions
+
+1. **Canvas overlay instead of OSD plugin:** Implemented the overlay canvas directly
+   (~30 lines of setup) rather than using `openseadragon-canvas-overlay` plugin.
+   Avoids a dependency and gives full control over drawing, hit testing, and
+   coordinate conversion.
+
+2. **OSD MouseTracker for interaction:** Used OSD's built-in `MouseTracker` API for
+   click detection and region selection. The overlay canvas has `pointerEvents: none`
+   by default so OSD handles all pan/zoom gestures. MouseTracker attaches to
+   `viewer.canvas` and gets position data for hit testing.
+
+3. **Shift+drag for region selection:** Chosen as the modifier for region selection
+   (matching common selection patterns in image editors). The shift key is detected
+   in the `pressHandler` and toggles `_regionSelecting` state.
+
+4. **Stroke width in screen pixels:** Overlay stroke width is set directly as
+   `ctx.lineWidth` (screen pixels) without scaling by zoom level. This means
+   strokes remain visually consistent at all zoom levels, per the session spec.
+
+5. **Hit tolerance in pixels:** 5px tolerance for click detection, converted to
+   normalized coordinates at the current zoom level. This accounts for thin strokes
+   being hard to click at high zoom.
+
+6. **ViewportChanged debounce at 300ms:** Prevents event flood during smooth
+   pan/zoom animations. Fires on `animation-finish` OSD event.
+
+7. **Highlight fade via setInterval:** Used 20-step fade over the configured
+   duration instead of CSS transitions (canvas elements don't support CSS
+   transitions for drawing operations).
+
+### Files Changed
+
+- `assets/bridge.js` — complete rewrite: coordinate conversion (ADR-004),
+  overlay canvas setup, overlay drawing (rect/circle/polygon), command handlers
+  (AddOverlay, AddOverlays, RemoveOverlay, ClearOverlays, NavigateTo,
+  HighlightRegion), event handlers (OverlayClicked, RegionSelected,
+  ViewportChanged, ImageLoaded), hit testing with tolerance, region selection
+  with rubber-band, coordinate round-trip self-test
+- `crates/vitrine-window/src/lib.rs` — 9 new unit tests for overlay command
+  serialization and event parsing
+- `crates/vitrine-window/examples/wry_test.rs` — overlay demo sequence:
+  add 3 overlays (red rect, blue circle, green triangle), navigate to region,
+  highlight region, clear overlays after delay
+- `REFACTOR-EVIDENCE.md` — Session 4 three-pass evidence appended
+- `process/SESSION-004.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window cannot compile without webkit2gtk in CI.
+User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily JavaScript work; Rust changes
+are 9 new tests (no implementation logic to mutate) and an example binary.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `assets/bridge.js` (entire file)
+- All 13 Red Flags checked. Findings documented in REFACTOR-EVIDENCE.md.
+- Module is deep: hides coordinate conversion, canvas lifecycle, OSD event
+  wiring, hit testing, region selection state machine, and highlight animation
+  behind `handleCommand(json)` and `sendEvent(obj)`.
+- No information leakage: all coordinate math in bridge.js (ADR-004).
+- No shallow wrappers, no pass-throughs, no temporal decomposition.
+
+### Naming Review
+
+- Names reviewed: 35+ function names, all variable names
+- `imageAspectRatio`, `normalizedToViewport`, `viewportToNormalized`,
+  `normalizedToCanvasPixel`, `canvasPixelToNormalized` — clear conversion names
+- `hitTestOverlays`, `hitTestGeometry`, `pointInPolygon` — standard UI terminology
+- `pixelToNormalizedTolerance` — converts pixel tolerance to normalized coords
+- `emitViewportChanged` — "emit" = sends an event
+- `setupInteractionHandlers` — sets up click and region selection
+- `_regionSelecting`, `_regionStart`, `_regionCurrent` — clear state names
+- Rename: `tolNormC` → `toleranceNorm` (Pass 2 fix)
+- All names pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual verification — run `cargo run -p vitrine-window --example wry_test -- /path/to/image.jpg`
+  on a machine with a display and verify: overlays render, clicks register,
+  navigation works, clear removes overlays
+- Prism baseline delta — user to run locally
+- vitrine-window unit tests (9 new) — verified correct syntax but cannot compile
+  in CI without webkit2gtk
