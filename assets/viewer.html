@@ -7,17 +7,10 @@
     <link rel="stylesheet" href="/assets/viewer.css">
 </head>
 <body>
+    <!-- OpenSeadragon deep-zoom viewer container; instance created by bridge.js on LoadImage -->
     <div id="viewer"></div>
-    <div id="status">Waiting for connection...</div>
+    <div id="status">Waiting for image...</div>
     <script src="/assets/openseadragon/openseadragon.min.js"></script>
     <script src="/assets/bridge.js"></script>
-    <script>
-        var viewer = OpenSeadragon({
-            id: "viewer",
-            prefixUrl: "/assets/openseadragon/images/",
-            showNavigationControl: true,
-            crossOriginPolicy: "Anonymous"
-        });
-    </script>
 </body>
 </html>

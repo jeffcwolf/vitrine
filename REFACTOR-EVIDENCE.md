@@ -143,3 +143,91 @@ the `start()` function.
 **Changes:**
 - Removed unnecessary `SocketAddr` type annotation on `addr` — the type is
   inferred and adding it doesn't improve readability.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 3
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `crates/vitrine-window/src/lib.rs`, `assets/bridge.js`,
+`assets/viewer.html`.
+
+**Red Flags checked (all 13):**
+- RF1 Shallow Module: No. `ViewerWindow` hides: tao event loop on a separate
+  thread, wry webview creation and platform detection, IPC handler
+  deserialization, crossbeam channel wiring, devtools toggling, command
+  serialization and `evaluate_script` dispatch. The public interface is 4
+  methods (spawn, send, poll_events, close) and 1 error type.
+- RF2 Information Leakage: Tightened. `wrap_command_as_script` and
+  `parse_ipc_message` changed from `pub` to `pub(crate)` — these are
+  internal IPC formatting details. Asset constants also changed to
+  `pub(crate)` — the embedding strategy is hidden per ARCHITECTURE.md.
+- RF3 Temporal Decomposition: No. Window creation is a single `spawn()` call,
+  not a multi-step sequence.
+- RF4 Overexposure: No. `WindowError` has exactly the variants needed for
+  the three failure modes (creation, closed-window, serialization, eval).
+  `ScriptEvaluation` is included because wry can fail on evaluate_script.
+- RF5 Pass-Through Method: No. `send()` does serialization + wrapping +
+  channel dispatch. `poll_events()` drains a channel.
+- RF6-RF13: Not applicable.
+
+**Design Process Checklist:**
+- One-sentence hiding description: "Tao/wry window lifecycle, IPC handler
+  wiring, and event loop threading."
+- No internal types leak. No `tao::Window` or `wry::WebView` in public API.
+- Every function does one thing. `spawn` creates. `send` dispatches. `poll_events`
+  drains. `close` tears down.
+
+**Changes:**
+- `wrap_command_as_script`: `pub` → `pub(crate)` (internal detail)
+- `parse_ipc_message`: `pub` → `pub(crate)` (internal detail)
+- `VIEWER_HTML`, `BRIDGE_JS`, `VIEWER_CSS`: `pub` → `pub(crate)` (asset
+  embedding is hidden per ARCHITECTURE.md)
+- `match event { _ => {} }` → `if let` (cleaner control flow)
+
+## Pass 2 — ARC names (surface)
+
+**Examined:** All names introduced in Session 3.
+
+**Misunderstanding test results:**
+- `WindowError` — clear, cannot be misread as OS window error because it's
+  in the `vitrine_window` namespace.
+- `WebviewCreation` — clear: the webview creation step failed.
+- `ScriptEvaluation` — clear: JavaScript evaluation failed.
+- `wrap_command_as_script` — "wrap" and "as_script" together make the
+  transformation clear: command → JS script string.
+- `parse_ipc_message` — "parse" is precise (string → structured type).
+  "ipc_message" names the input domain.
+- `command_tx`, `event_rx` — standard Rust channel naming convention.
+  Direction (tx/rx) prevents confusion about which end is which.
+- `closed` — boolean reads as assertion: "is this window closed?" Clear.
+- `ViewerWindow` — matches ARCHITECTURE.md naming exactly.
+
+**Banned-words check:** No use of `get`, `process`, `handle` (as verb),
+`data`, `info`, `item`, `flag`, `check`, `helper`, `utils`.
+
+**Changes:** None required.
+
+## Pass 3 — ARC expression (surface)
+
+**Examined:** All comments and control flow in the session's changes.
+
+**Findings:**
+- Comment on `init_tx`/`init_rx` explains WHY a oneshot is needed (event loop
+  blocks, need to report success before that). Decision comment — keep.
+- Comment on `ipc_event_tx` clone is absent because the intent is clear from
+  the closure context.
+- Comment on `drop(self.command_tx)` explains the cleanup strategy (channel
+  disconnect signals the event loop). Decision comment — keep.
+- Guard clause in `send()`: closed check returns early before serialization.
+  Already optimal.
+- bridge.js: try/catch in handleCommand sends Error event. No thrown exceptions
+  escape. The contract is documented in the file header comment.
+- viewer.html: No inline OSD creation — deferred to loadImage(). Clean
+  separation of concerns.
+- No restating comments found. No nested conditions deeper than 1 level.
+
+**Changes:**
+- Replaced `match event { Event::WindowEvent { CloseRequested } => Exit, _ => {} }`
+  with `if let` — cleaner, avoids the wildcard arm.

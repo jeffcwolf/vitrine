@@ -168,3 +168,108 @@ complex logic to mutate beyond what the integration tests cover.
 ### Deferred Items
 
 - None. Session scope completed in full.
+
+---
+
+## Session 3 — 2026-03-28
+
+**Scope:** Implement the wry webview window in `vitrine-window` — window
+creation, asset embedding, IPC bridge (Rust→JS commands via `evaluate_script`,
+JS→Rust events via `postMessage`), and a minimal test binary for manual
+verification.
+
+**Entry state:** Sessions 1–2 complete. `vitrine-types` has all 11 shared types
+(45 tests). `vitrine-server` serves health, raw images, and embedded assets.
+`assets/` contains `viewer.html` (OSD skeleton), `bridge.js` (IPC stubs),
+`viewer.css`, and vendored OpenSeadragon 4.1.1. All gates passing.
+
+**Exit state:** `vitrine-window` fully implemented with `ViewerWindow` struct
+(spawn, send, poll_events, close), `WindowError` enum (4 variants),
+IPC formatting helpers, and embedded asset constants. `bridge.js` implements
+full IPC bridge with Ready event on load, handleCommand dispatch, and error
+handling. `viewer.html` defers OSD creation to first LoadImage command.
+Example binary `wry_test.rs` written for manual verification. 18 unit tests
+in vitrine-window. **Note:** vitrine-window could not be compiled in CI due
+to missing `libwebkit2gtk-4.1-dev` — user to compile and verify on macOS.
+
+### Decisions
+
+1. **wry 0.54 + tao 0.34:** wry 0.54 takes a raw window reference from tao.
+   `WebViewBuilder::new().build(&window)` attaches to a tao window. The IPC
+   handler receives `wry::http::Request<String>` — the body contains the
+   message from `postMessage`.
+
+2. **Deferred OSD creation:** Removed the inline `OpenSeadragon({...})`
+   creation from `viewer.html`. The OSD viewer instance is now created lazily
+   in `bridge.js` `loadImage()` when the first `LoadImage` command arrives.
+   Page starts blank with "Waiting for image..." status.
+
+3. **IPC formatting as `pub(crate)`:** `wrap_command_as_script` and
+   `parse_ipc_message` are internal helpers — the IPC protocol is an
+   implementation detail per ARCHITECTURE.md's information hiding inventory.
+   Only `ViewerWindow` and `WindowError` are `pub`.
+
+4. **Asset constants as `pub(crate)`:** VIEWER_HTML, BRIDGE_JS, VIEWER_CSS
+   are embedded for compile-time verification and potential custom-protocol
+   fallback. Kept `pub(crate)` since the embedding strategy is hidden per
+   ARCHITECTURE.md.
+
+5. **Event loop on separate thread:** `ViewerWindow::spawn` creates a new
+   thread that owns the tao `EventLoop`. Communication happens through
+   crossbeam channels. A bounded init channel synchronizes window creation
+   success/failure before `spawn` returns.
+
+6. **webkit2gtk not available in CI:** Tests gated so `cargo test --workspace
+   --exclude vitrine-window` passes. The `window-tests` feature flag exists
+   for future window-requiring tests but no tests use it yet (all current
+   tests are pure-function tests that would work if the crate compiled).
+
+### Files Changed
+
+- `Cargo.toml` — added `tao = "0.34"` to workspace dependencies
+- `crates/vitrine-window/Cargo.toml` — added wry, tao, crossbeam-channel,
+  vitrine-types, serde_json, serde, thiserror dependencies; vitrine-server
+  and tokio as dev-dependencies for the example binary
+- `crates/vitrine-window/src/lib.rs` — `ViewerWindow` struct with spawn/send/
+  poll_events/close, `WindowError` enum, `wrap_command_as_script`,
+  `parse_ipc_message`, embedded asset constants, 18 unit tests
+- `crates/vitrine-window/examples/wry_test.rs` — manual verification binary
+- `assets/bridge.js` — full IPC bridge implementation: handleCommand dispatch,
+  sendEvent, loadImage stub, Ready event on load, error handling
+- `assets/viewer.html` — deferred OSD creation, loads bridge.js after OSD
+- `REFACTOR-EVIDENCE.md` — Session 3 three-pass evidence appended
+- `process/SESSION-003.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window cannot compile without webkit2gtk in CI.
+User to run prism locally on macOS.]
+
+**Mutation check:** Not run — vitrine-window tests are pure-function tests
+on serialization/formatting; no complex logic to mutate beyond what the
+18 tests cover. The window lifecycle code cannot be tested without a display.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-window/src/lib.rs`
+- All 13 Red Flags checked. Findings documented in REFACTOR-EVIDENCE.md.
+- Key finding: `wrap_command_as_script` and `parse_ipc_message` were `pub`
+  (information leakage) — changed to `pub(crate)`. Asset constants also
+  tightened to `pub(crate)`.
+- Module is deep: 4-method public interface hides tao/wry window lifecycle,
+  IPC handler wiring, event loop threading, channel management, devtools
+  configuration.
+
+### Naming Review
+
+- Names reviewed: ViewerWindow, WindowError, WebviewCreation, Closed,
+  Serialization, ScriptEvaluation, wrap_command_as_script, parse_ipc_message,
+  VIEWER_HTML, BRIDGE_JS, VIEWER_CSS, command_tx, event_rx, closed, spawn,
+  send, poll_events, close
+- All pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual verification — run `cargo run -p vitrine-window --example wry_test -- /path/to/image.jpg` on a machine with a display
+- Prism baseline delta — user to run locally

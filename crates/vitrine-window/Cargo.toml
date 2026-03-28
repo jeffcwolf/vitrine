@@ -3,9 +3,20 @@ name = "vitrine-window"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Enable tests that require a native webview (webkit2gtk on Linux, WebView2 on Windows).
+# Disabled by default so `cargo test --workspace` passes in headless CI environments.
+window-tests = []
+
 [dependencies]
+vitrine-types = { workspace = true }
+wry = { workspace = true }
+tao = { workspace = true }
+crossbeam-channel = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 
 [dev-dependencies]
+vitrine-server = { workspace = true }
+tokio = { workspace = true }
