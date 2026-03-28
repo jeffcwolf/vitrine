@@ -273,3 +273,100 @@ on serialization/formatting; no complex logic to mutate beyond what the
 - Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
 - Manual verification — run `cargo run -p vitrine-window --example wry_test -- /path/to/image.jpg` on a machine with a display
 - Prism baseline delta — user to run locally
+
+---
+
+## Session 3b — 2026-03-29
+
+**Scope:** Fix the macOS threading crash in `vitrine-window`. The tao
+`EventLoop` was created on a background thread in Session 3, which crashes on
+macOS (`NSApplication` requires the main thread). Redesign the window lifecycle
+so the library does not own or create an event loop.
+
+**Entry state:** Session 3 complete. `vitrine-window` has 18 unit tests (pure-function
+only), `ViewerWindow::spawn()` creates a thread with the tao event loop. Compiles
+on Linux with webkit2gtk but crashes on macOS.
+
+**Exit state:** `vitrine-window` redesigned with two-struct API:
+- `ViewerWindow` — GUI-thread component holding `wry::WebView`, processes queued
+  commands via `process_commands()`.
+- `ViewerHandle` — `Send + Sync` handle for cross-thread command/event communication.
+`ViewerWindow::new()` accepts `&impl HasWindowHandle` from `raw-window-handle 0.6`,
+making the library event-loop-agnostic. `tao` moved from library dependency to
+dev-dependency (used only in the example binary). 23 unit tests (18 existing + 5 new
+for `ViewerHandle` channel behavior). **Note:** vitrine-window could not be compiled
+in CI (no webkit2gtk) — user to compile and verify on macOS.
+
+### Decisions
+
+1. **Approach A selected (raw window handles):** The library does not create or own
+   an event loop. The caller provides a window via `raw-window-handle` traits. This
+   makes the library compatible with tao (test binary), winit (Session 5 Iced
+   integration), or any other windowing library. Recorded as ADR-008.
+
+2. **Two-struct split (ViewerWindow + ViewerHandle):** `wry::WebView` is `!Send`, so
+   the struct holding it cannot be moved to another thread. A separate `ViewerHandle`
+   provides the thread-safe command/event channels. The background thread in the test
+   binary uses `ViewerHandle`; the main thread keeps `ViewerWindow` and calls
+   `process_commands()` in the event loop callback.
+
+3. **tao moved to dev-dependencies:** The library API uses `raw-window-handle 0.6`
+   traits, not tao types. `tao` is only needed for the example binary that creates
+   the actual window and event loop.
+
+4. **ControlFlow::Poll in test binary:** The tao event loop uses `Poll` (busy-loop)
+   to regularly process queued commands from the background thread. This is acceptable
+   for a test binary. In Session 5, Iced's subscription mechanism will replace this.
+
+### Files Changed
+
+- `Cargo.toml` — added `raw-window-handle = "0.6"` to workspace dependencies
+- `crates/vitrine-window/Cargo.toml` — moved `tao` to dev-dependencies, added
+  `raw-window-handle` to dependencies
+- `crates/vitrine-window/src/lib.rs` — replaced `ViewerWindow::spawn()` (thread +
+  event loop) with `ViewerWindow::new()` (takes window handle, returns
+  `(ViewerWindow, ViewerHandle)`) and `process_commands()`. Added `ViewerHandle`
+  struct with `send()`, `poll_events()`, `close()`. 5 new tests for ViewerHandle.
+- `crates/vitrine-window/examples/wry_test.rs` — inverted threading: tao event
+  loop runs on main thread, command/event logic runs on spawned thread via
+  `ViewerHandle`.
+- `ARCHITECTURE.md` — updated vitrine-window public API stubs (ViewerWindow +
+  ViewerHandle), information hiding inventory, added ADR-008
+- `REFACTOR-EVIDENCE.md` — Session 3b three-pass evidence appended
+- `process/SESSION-003b.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window cannot compile without webkit2gtk in CI.
+User to run prism locally on macOS.]
+
+**Mutation check:** Not run — new code is channel wiring and WebView construction,
+neither of which can be mutation-tested without a display server.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-window/src/lib.rs`
+- All 13 Red Flags checked. Findings documented in REFACTOR-EVIDENCE.md.
+- Key finding: two-struct split justified by `!Send` constraint on `wry::WebView`.
+  Not a shallow wrapper — each struct hides significant complexity.
+- `WindowError::ScriptEvaluation` currently unused in public API but kept for
+  forward compatibility (will be needed when `process_commands` reports errors).
+
+### Naming Review
+
+- Names reviewed: ViewerWindow (redesigned meaning), ViewerHandle (new),
+  process_commands (new), new() (replaces spawn())
+- `ViewerHandle` — "handle" justified: matches stdlib convention for cross-thread
+  resource references. Not the vague verb "handle".
+- `process_commands` — "process" justified: means "evaluate queued scripts", not
+  vague processing. Doc comment clarifies.
+- All names pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — `cargo run -p vitrine-window --example wry_test -- /path/to/image.jpg`
+  must open a window, print Ready event, display image, no crashes
+- Prism baseline delta — user to run locally
+- `WindowError::ScriptEvaluation` — evaluate whether `process_commands` should
+  report per-script errors (currently silently dropped, matching Session 3 behavior)

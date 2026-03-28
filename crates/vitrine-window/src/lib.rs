@@ -1,9 +1,17 @@
 //! Wry webview lifecycle management, IPC bridge serialization, and embedded
 //! HTML/JS asset delivery.
 //!
-//! This crate owns the native webview window. It hides all wry/tao internals
-//! behind a [`ViewerWindow`] handle that accepts [`ViewerCommand`]s and
-//! produces [`ViewerEvent`]s through a crossbeam channel.
+//! This crate owns the [`wry::WebView`] but **not** the platform event loop.
+//! The caller creates a window (using tao, winit, or any windowing library)
+//! and passes its handle to [`ViewerWindow::new`]. The caller retains ownership
+//! of the event loop and is responsible for driving it.
+//!
+//! Communication with the webview happens through two structs:
+//!
+//! - [`ViewerWindow`] — lives on the GUI thread, holds the `WebView`, and
+//!   processes queued commands via [`ViewerWindow::process_commands`].
+//! - [`ViewerHandle`] — thread-safe handle for sending commands and receiving
+//!   events from any thread.
 //!
 //! See `ARCHITECTURE.md` §vitrine-window and ADR-003 for design rationale.
 
@@ -32,8 +40,9 @@ pub(crate) const VIEWER_CSS: &str = include_str!("../../../assets/viewer.css");
 
 /// Errors from viewer window operations.
 ///
-/// Covers the three failure modes of the webview lifecycle: creation,
-/// communication with a closed window, and command serialization.
+/// Covers the failure modes of the webview lifecycle: creation,
+/// communication with a closed window, command serialization, and
+/// script evaluation.
 #[derive(Debug, thiserror::Error)]
 pub enum WindowError {
     /// The native webview could not be created (e.g., WebView2 not installed
@@ -78,40 +87,47 @@ pub(crate) fn parse_ipc_message(raw: &str) -> Option<ViewerEvent> {
 }
 
 // ---------------------------------------------------------------------------
-// ViewerWindow — the public handle to a running webview.
+// ViewerWindow — the GUI-thread owner of the WebView.
 // ---------------------------------------------------------------------------
 
-/// A handle to a running wry webview viewer window.
+/// The GUI-thread side of a viewer webview.
 ///
-/// Created by [`ViewerWindow::spawn`]. Provides methods for sending commands
-/// and receiving events. The window runs on the platform event loop; the
-/// handle communicates through crossbeam channels.
+/// Holds the [`wry::WebView`] and a command receiver. **Not `Send`** — this
+/// struct must remain on the thread that created it, which must be the
+/// platform GUI thread.
+///
+/// Created by [`ViewerWindow::new`], which also returns a [`ViewerHandle`]
+/// for cross-thread communication.
 pub struct ViewerWindow {
-    /// Channel for sending commands (as serialized script strings) to the
-    /// event-loop thread, which calls `evaluate_script`.
-    command_tx: Sender<String>,
-    /// Channel for receiving deserialized events from the IPC handler.
-    event_rx: Receiver<ViewerEvent>,
-    /// Set to `true` after [`close`](ViewerWindow::close) is called.
-    closed: bool,
+    /// The wry webview instance attached to the caller's window.
+    webview: wry::WebView,
+    /// Receives serialized command scripts queued by [`ViewerHandle::send`].
+    command_rx: Receiver<String>,
 }
 
 impl ViewerWindow {
-    /// Create and display a new viewer window with the given configuration.
+    /// Attach a webview to an existing window and set up IPC channels.
     ///
+    /// `window` must implement `HasWindowHandle` (satisfied by tao, winit,
+    /// or any raw-window-handle 0.6 compatible windowing library).
     /// `server_port` is the port of the running local server, used to
-    /// construct the initial URL (`http://127.0.0.1:{port}/assets/viewer.html`).
+    /// construct the initial URL for the webview.
     ///
-    /// The window is created on a new thread that owns the tao event loop.
-    /// Returns a handle for sending commands and receiving events.
+    /// Returns `(ViewerWindow, ViewerHandle)`: the GUI-thread component
+    /// and a thread-safe handle for sending commands and receiving events.
     ///
     /// # Errors
     ///
-    /// Returns [`WindowError::WebviewCreation`] if the native webview cannot
-    /// be created (e.g., WebView2 not installed on Windows).
-    pub fn spawn(config: ViewerConfig, server_port: u16) -> Result<Self, WindowError> {
-        use tao::event_loop::EventLoop;
-        use tao::window::WindowBuilder;
+    /// Returns [`WindowError::WebviewCreation`] if the native webview
+    /// cannot be created.
+    pub fn new<W>(
+        window: &W,
+        config: &ViewerConfig,
+        server_port: u16,
+    ) -> Result<(Self, ViewerHandle), WindowError>
+    where
+        W: raw_window_handle::HasWindowHandle,
+    {
         use wry::WebViewBuilder;
 
         let (command_tx, command_rx) = crossbeam_channel::unbounded::<String>();
@@ -119,105 +135,78 @@ impl ViewerWindow {
 
         let url = format!("http://127.0.0.1:{server_port}/assets/viewer.html");
 
-        // The event loop must run on its own thread. We use a oneshot channel
-        // to report whether window creation succeeded before the event loop
-        // starts blocking.
-        let (init_tx, init_rx) = crossbeam_channel::bounded::<Result<(), WindowError>>(1);
-
-        let title = config.title.clone();
-        let width = config.width;
-        let height = config.height;
-        let dev_tools = config.dev_tools;
-
-        std::thread::spawn(move || {
-            let event_loop = EventLoop::new();
-
-            let window = match WindowBuilder::new()
-                .with_title(&title)
-                .with_inner_size(tao::dpi::LogicalSize::new(width, height))
-                .build(&event_loop)
-            {
-                Ok(w) => w,
-                Err(e) => {
-                    let _ = init_tx.send(Err(WindowError::WebviewCreation(e.to_string())));
-                    return;
-                }
-            };
-
-            let ipc_event_tx = event_tx.clone();
-            let builder = WebViewBuilder::new()
-                .with_url(&url)
-                .with_ipc_handler(move |msg: wry::http::Request<String>| {
-                    let body = msg.body();
-                    match parse_ipc_message(body) {
-                        Some(event) => {
-                            let _ = ipc_event_tx.send(event);
-                        }
-                        None => {
-                            let _ = ipc_event_tx.send(ViewerEvent::Error {
-                                message: format!("Malformed IPC message: {body}"),
-                            });
-                        }
+        let webview = WebViewBuilder::new()
+            .with_url(&url)
+            .with_ipc_handler(move |msg: wry::http::Request<String>| {
+                let body = msg.body();
+                match parse_ipc_message(body) {
+                    Some(event) => {
+                        let _ = event_tx.send(event);
                     }
-                })
-                .with_devtools(dev_tools);
-
-            let webview = match builder.build(&window) {
-                Ok(wv) => wv,
-                Err(e) => {
-                    let _ = init_tx.send(Err(WindowError::WebviewCreation(e.to_string())));
-                    return;
+                    None => {
+                        let _ = event_tx.send(ViewerEvent::Error {
+                            message: format!("Malformed IPC message: {body}"),
+                        });
+                    }
                 }
-            };
+            })
+            .with_devtools(config.dev_tools)
+            .build(window)
+            .map_err(|e| WindowError::WebviewCreation(e.to_string()))?;
 
-            // Window created successfully — signal the spawning thread.
-            let _ = init_tx.send(Ok(()));
+        let viewer = Self {
+            webview,
+            command_rx,
+        };
 
-            // Run the event loop, processing commands from the channel.
-            use tao::event::{Event, WindowEvent};
-            use tao::event_loop::ControlFlow;
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
 
-            event_loop.run(move |event, _, control_flow| {
-                *control_flow = ControlFlow::Wait;
-
-                // Drain any pending commands from the Rust side.
-                while let Ok(script) = command_rx.try_recv() {
-                    let _ = webview.evaluate_script(&script);
-                }
-
-                if let Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
-                    ..
-                } = event
-                {
-                    *control_flow = ControlFlow::Exit;
-                }
-            });
-        });
-
-        // Wait for the window creation result.
-        match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                command_tx,
-                event_rx,
-                closed: false,
-            }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(WindowError::WebviewCreation(
-                "Window thread terminated before initialization".to_string(),
-            )),
-        }
+        Ok((viewer, handle))
     }
 
+    /// Execute all pending commands queued by [`ViewerHandle::send`].
+    ///
+    /// Must be called on the GUI thread, typically inside the platform
+    /// event loop callback. Each queued command string is passed to
+    /// `webview.evaluate_script()`.
+    pub fn process_commands(&self) {
+        while let Ok(script) = self.command_rx.try_recv() {
+            let _ = self.webview.evaluate_script(&script);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ViewerHandle — the thread-safe communication handle.
+// ---------------------------------------------------------------------------
+
+/// Thread-safe handle for sending commands to and receiving events from
+/// a [`ViewerWindow`].
+///
+/// `Send + Sync` — can be moved to any thread. Created alongside
+/// [`ViewerWindow`] by [`ViewerWindow::new`].
+pub struct ViewerHandle {
+    /// Sends serialized command scripts to the [`ViewerWindow`] for execution.
+    command_tx: Sender<String>,
+    /// Receives deserialized events from the webview's IPC handler.
+    event_rx: Receiver<ViewerEvent>,
+    /// Set to `true` after [`ViewerHandle::close`] is called.
+    closed: bool,
+}
+
+impl ViewerHandle {
     /// Send a command to the viewer's JavaScript layer.
     ///
-    /// Serializes the command to JSON and dispatches it via the webview's
-    /// `evaluate_script`. Non-blocking — the script is queued for execution
-    /// on the event-loop thread.
+    /// Serializes the command to JSON and queues it for execution by
+    /// [`ViewerWindow::process_commands`]. Non-blocking.
     ///
     /// # Errors
     ///
-    /// Returns [`WindowError::Closed`] if the window has been closed, or
+    /// Returns [`WindowError::Closed`] if the handle has been closed, or
     /// [`WindowError::Serialization`] if the command cannot be serialized.
     pub fn send(&self, command: ViewerCommand) -> Result<(), WindowError> {
         if self.closed {
@@ -241,16 +230,13 @@ impl ViewerWindow {
         events
     }
 
-    /// Close the viewer window and release its resources.
+    /// Mark this handle as closed.
     ///
-    /// After calling this, [`send`](ViewerWindow::send) will return
-    /// [`WindowError::Closed`]. The underlying webview and tao window
-    /// are dropped when the event-loop thread exits.
+    /// After calling this, [`send`](ViewerHandle::send) will return
+    /// [`WindowError::Closed`]. Dropping the command sender signals the
+    /// [`ViewerWindow`] that no more commands will arrive.
     pub fn close(mut self) {
         self.closed = true;
-        // Dropping command_tx causes the event loop to stop receiving
-        // commands. The window closes when the user closes it or when
-        // the event loop detects the channel is disconnected.
         drop(self.command_tx);
     }
 }
@@ -285,7 +271,6 @@ mod tests {
 
     #[test]
     fn window_error_display_serialization() {
-        // Trigger a real serde_json error by deserializing invalid JSON.
         let serde_err = serde_json::from_str::<ViewerEvent>("not json").unwrap_err();
         let err = WindowError::Serialization(serde_err);
         let msg = err.to_string();
@@ -468,13 +453,11 @@ mod tests {
         };
         let script = wrap_command_as_script(&cmd).expect("serialization should succeed");
 
-        // Extract the JSON from inside handleCommand(...)
         let json_str = script
             .strip_prefix("handleCommand(")
             .and_then(|s| s.strip_suffix(')'))
             .expect("script should have handleCommand(...) wrapper");
 
-        // Verify the JSON round-trips back to ViewerCommand
         let parsed: ViewerCommand =
             serde_json::from_str(json_str).expect("extracted JSON should deserialize back");
         match parsed {
@@ -487,5 +470,112 @@ mod tests {
             }
             other => panic!("expected NavigateTo, got: {other:?}"),
         }
+    }
+
+    // --- ViewerHandle channel tests ---
+
+    #[test]
+    fn viewer_handle_send_queues_command_for_processing() {
+        let (command_tx, command_rx) = crossbeam_channel::unbounded::<String>();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
+
+        let cmd = ViewerCommand::Close;
+        handle.send(cmd).expect("send should succeed");
+
+        let queued = command_rx
+            .try_recv()
+            .expect("command should be queued on the channel");
+        assert!(
+            queued.contains("handleCommand("),
+            "queued script should contain handleCommand call: {queued}"
+        );
+    }
+
+    #[test]
+    fn viewer_handle_poll_events_drains_channel() {
+        let (command_tx, _command_rx) = crossbeam_channel::unbounded::<String>();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
+
+        event_tx.send(ViewerEvent::Ready).unwrap();
+        event_tx
+            .send(ViewerEvent::Error {
+                message: "test".to_string(),
+            })
+            .unwrap();
+
+        let events = handle.poll_events();
+        assert_eq!(events.len(), 2, "should drain both events");
+        assert!(
+            matches!(events[0], ViewerEvent::Ready),
+            "first event should be Ready"
+        );
+    }
+
+    #[test]
+    fn viewer_handle_send_after_close_returns_closed_error() {
+        let (command_tx, _command_rx) = crossbeam_channel::unbounded::<String>();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        let mut handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: true,
+        };
+        // Manually set closed since we can't call close() (it consumes self)
+        handle.closed = true;
+
+        let result = handle.send(ViewerCommand::Close);
+        assert!(
+            matches!(result, Err(WindowError::Closed)),
+            "send after close should return Closed error: {result:?}"
+        );
+    }
+
+    #[test]
+    fn viewer_handle_poll_events_returns_empty_when_no_events() {
+        let (command_tx, _command_rx) = crossbeam_channel::unbounded::<String>();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
+
+        let events = handle.poll_events();
+        assert!(events.is_empty(), "should return empty vec when no events");
+    }
+
+    #[test]
+    fn viewer_handle_send_returns_closed_when_receiver_dropped() {
+        let (command_tx, command_rx) = crossbeam_channel::unbounded::<String>();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        // Drop the receiver to simulate ViewerWindow being dropped
+        drop(command_rx);
+
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
+
+        let result = handle.send(ViewerCommand::Close);
+        assert!(
+            matches!(result, Err(WindowError::Closed)),
+            "send with dropped receiver should return Closed: {result:?}"
+        );
     }
 }

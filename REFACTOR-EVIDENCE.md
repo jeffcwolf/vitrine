@@ -231,3 +231,91 @@ the `start()` function.
 **Changes:**
 - Replaced `match event { Event::WindowEvent { CloseRequested } => Exit, _ => {} }`
   with `if let` — cleaner, avoids the wildcard arm.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 3b
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `crates/vitrine-window/src/lib.rs` (redesigned API),
+`crates/vitrine-window/examples/wry_test.rs`.
+
+**Red Flags checked (all 13):**
+- RF1 Shallow Module: No. The two-struct split (`ViewerWindow` + `ViewerHandle`)
+  is justified by a real constraint: `wry::WebView` is `!Send`, but callers need
+  cross-thread communication. Each struct hides significant complexity.
+  `ViewerWindow` (2-method interface) hides: wry WebView creation, IPC handler
+  wiring, command queue draining, evaluate_script dispatch. `ViewerHandle`
+  (3-method interface) hides: command serialization + wrapping, channel management,
+  closed-state tracking.
+- RF2 Information Leakage: No. `wry::WebView` does not appear in the public API.
+  `raw-window-handle` is a trait bound, not a leaked type. The IPC protocol
+  (JSON format, handleCommand function name) is fully hidden.
+- RF3 Temporal Decomposition: No. `ViewerWindow::new()` returns a ready-to-use
+  pair. No multi-step initialization sequence. `process_commands()` is a tick
+  method, not a phase in a sequence.
+- RF4 Overexposure: `WindowError::ScriptEvaluation` currently unused in the
+  public API (evaluate_script errors are silently dropped in `process_commands`).
+  Kept because it will be needed when we add error reporting from process_commands.
+  Alternatively could remove — but the variant was in Session 3's code and removing
+  it would change the public error API. Kept for stability.
+- RF5 Pass-Through Method: No. `ViewerHandle::send()` does serialization +
+  wrapping + channel dispatch. `poll_events()` drains a channel into a Vec.
+  Neither is a simple forwarding call.
+- RF6-RF13: Not applicable.
+
+**Design Process Checklist:**
+- One-sentence hiding description: "wry WebView lifecycle, IPC bridge wiring,
+  and command queue management — the caller only provides a window handle."
+- No internal types leak through the public API.
+- Every function does one thing: `new` creates, `process_commands` flushes,
+  `send` queues, `poll_events` drains, `close` tears down.
+
+**Changes:** None — design is clean after implementation.
+
+## Pass 2 — ARC names (surface)
+
+**Examined:** All new names introduced in Session 3b.
+
+**Misunderstanding test results:**
+- `ViewerWindow` — now means "the GUI-thread webview component" instead of
+  "a handle to a running window." Name still fits: it IS the viewer window
+  from the GUI thread's perspective.
+- `ViewerHandle` — "handle" is on the banned word list, BUT it's justified here:
+  this is literally a handle (a lightweight reference for cross-thread access to
+  a resource on another thread). Matches Rust stdlib convention (`JoinHandle`,
+  `WeakHandle`). The "handle" ban targets vague uses like "handleEvent" (verb).
+- `process_commands` — could "process" be vague? In this context it means
+  "evaluate queued scripts on the webview." The alternative `flush_commands`
+  was considered but "flush" implies discarding; "process" correctly implies
+  executing. The doc comment clarifies the mechanics. Acceptable.
+- `command_rx`, `command_tx`, `event_rx`, `event_tx` — standard Rust
+  channel naming. Direction suffix prevents confusion.
+- `closed` — boolean reads as assertion. Clear.
+
+**Banned-words check:** "handle" in `ViewerHandle` — justified (see above).
+"process" in `process_commands` — justified (see above). No other banned words.
+
+**Changes:** None required.
+
+## Pass 3 — ARC expression (surface)
+
+**Examined:** All comments and control flow in the redesigned code.
+
+**Findings:**
+- The `let ipc_event_tx = event_tx;` rename before the closure move was
+  unnecessary — `event_tx` would work since it's moved into the closure
+  directly. Simplified: removed the rename, moved `event_tx` directly.
+- Guard clause in `ViewerHandle::send()`: closed check returns early before
+  serialization. Already optimal.
+- No comments restate code. The doc comments describe contracts (what each
+  method guarantees), not mechanics.
+- The `// Use Poll so we regularly process queued commands` comment in the
+  example explains a non-obvious decision (why Poll instead of Wait). Keep.
+- No nested conditions beyond 1 level in any function.
+- Every function does one thing at one level of abstraction.
+
+**Changes:**
+- Removed `let ipc_event_tx = event_tx;` redundant rename in
+  `ViewerWindow::new()` — moved `event_tx` directly into closure.
