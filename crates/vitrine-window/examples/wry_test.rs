@@ -1,8 +1,8 @@
 //! Manual verification binary for the vitrine-window webview integration.
 //!
-//! This binary opens a native viewer window backed by wry/tao, starts
-//! the vitrine-server, and exercises the IPC bridge. It is NOT an
-//! automated test — it requires a display server and human observation.
+//! This binary opens a native viewer window backed by wry, with a tao event
+//! loop running on the main thread (required by macOS). A background thread
+//! handles command/event logic via [`ViewerHandle`].
 //!
 //! # Usage
 //!
@@ -13,11 +13,11 @@
 //! # What it does
 //!
 //! 1. Starts the vitrine-server in the directory containing the given image.
-//! 2. Creates a `ViewerWindow` pointed at the server.
-//! 3. Waits for the `Ready` event from the bridge.
-//! 4. Sends a `LoadImage` command with the given file as `LocalDirect`.
-//! 5. Prints all received events to stdout.
-//! 6. Runs until the window is closed by the user.
+//! 2. Creates a tao window and event loop on the main thread.
+//! 3. Attaches a `ViewerWindow` to the tao window.
+//! 4. Spawns a background thread that waits for `Ready`, sends `LoadImage`,
+//!    and prints all received events.
+//! 5. Runs the tao event loop on main (blocking), processing queued commands.
 //!
 //! # Requirements
 //!
@@ -28,6 +28,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::window::WindowBuilder;
 use vitrine_types::{ImageSource, ViewerCommand, ViewerConfig, ViewerEvent};
 
 fn main() {
@@ -55,9 +58,8 @@ fn main() {
         .to_string_lossy()
         .to_string();
 
-    // Start the server in a tokio runtime.
+    // Start the server in a tokio runtime on a background thread.
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-
     let server_handle = rt.block_on(async {
         vitrine_server::start(vitrine_server::ServerConfig {
             image_directory: image_dir,
@@ -69,50 +71,63 @@ fn main() {
     let port = server_handle.port();
     println!("Server started on port {port}");
 
-    // Create the viewer window.
+    // Create the tao event loop and window on the main thread.
+    let event_loop = EventLoop::new();
+
     let config = ViewerConfig {
         title: format!("Vitrine — {filename}"),
         dev_tools: true,
         ..ViewerConfig::default()
     };
 
-    let window =
-        vitrine_window::ViewerWindow::spawn(config, port).expect("failed to create viewer window");
+    let window = WindowBuilder::new()
+        .with_title(&config.title)
+        .with_inner_size(tao::dpi::LogicalSize::new(config.width, config.height))
+        .build(&event_loop)
+        .expect("failed to create tao window");
 
-    println!("Window created, waiting for Ready event...");
+    // Attach the webview to the tao window.
+    let (viewer, handle) = vitrine_window::ViewerWindow::new(&window, &config, port)
+        .expect("failed to create viewer webview");
 
-    // Poll for events until we see Ready, then send LoadImage.
-    let mut ready = false;
-    loop {
-        let events = window.poll_events();
-        for event in &events {
-            println!("Event: {event:?}");
-            if matches!(event, ViewerEvent::Ready) {
-                ready = true;
+    println!("Webview attached, spawning event monitor thread...");
+
+    // Background thread: wait for Ready, send LoadImage, print events.
+    std::thread::spawn(move || {
+        let mut image_sent = false;
+        loop {
+            for event in handle.poll_events() {
+                println!("Event: {event:?}");
+                if matches!(event, ViewerEvent::Ready) && !image_sent {
+                    println!("Ready received, sending LoadImage...");
+                    let cmd = ViewerCommand::LoadImage {
+                        source: ImageSource::LocalDirect {
+                            file_path: PathBuf::from(&filename),
+                        },
+                    };
+                    handle.send(cmd).expect("failed to send LoadImage command");
+                    image_sent = true;
+                }
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
+    });
 
-        if ready {
-            println!("Ready received, sending LoadImage...");
-            let cmd = ViewerCommand::LoadImage {
-                source: ImageSource::LocalDirect {
-                    file_path: PathBuf::from(&filename),
-                },
-            };
-            window.send(cmd).expect("failed to send LoadImage command");
-            break;
+    // Run the tao event loop on main. This is required on macOS.
+    println!("Running event loop on main thread. Close the window to exit.");
+    event_loop.run(move |event, _, control_flow| {
+        // Use Poll so we regularly process queued commands from the handle.
+        *control_flow = ControlFlow::Poll;
+
+        // Execute any commands queued by the background thread.
+        viewer.process_commands();
+
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *control_flow = ControlFlow::Exit;
         }
-
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    // Keep polling events until the window is closed.
-    println!("Viewer running. Close the window to exit.");
-    loop {
-        let events = window.poll_events();
-        for event in &events {
-            println!("Event: {event:?}");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    });
 }

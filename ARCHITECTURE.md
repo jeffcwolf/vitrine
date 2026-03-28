@@ -129,28 +129,44 @@ pub enum ViewerEvent {
 ### vitrine-window
 
 ```rust
-/// A handle to a running wry webview viewer window.
+/// The GUI-thread side of a viewer webview.
 ///
-/// Created by `spawn()`. Provides channels for sending commands and
-/// receiving events. The window runs on its own thread; all methods
-/// are non-blocking.
+/// Holds the `wry::WebView` and a command receiver. **Not `Send`** — must
+/// remain on the thread that created it (the platform GUI thread).
+/// Created by `ViewerWindow::new()`, which also returns a `ViewerHandle`.
 pub struct ViewerWindow { /* ... */ }
 
 impl ViewerWindow {
-    /// Create and display a new viewer window with the given configuration.
+    /// Attach a webview to an existing window and set up IPC channels.
     ///
-    /// `server_port` is the port of the running local server, used to
-    /// construct asset and tile URLs for the webview. Returns a handle
-    /// for sending commands and receiving events. Returns `Err` if the
-    /// native webview cannot be created (e.g., WebView2 not installed
-    /// on Windows).
-    pub fn spawn(config: ViewerConfig, server_port: u16) -> Result<Self, WindowError>;
+    /// `window` must implement `HasWindowHandle` from `raw-window-handle 0.6`
+    /// (satisfied by tao, winit, or any compatible windowing library).
+    /// `server_port` is the port of the running local server.
+    ///
+    /// Returns `(ViewerWindow, ViewerHandle)`: the GUI-thread component
+    /// and a thread-safe handle for cross-thread communication.
+    pub fn new<W: HasWindowHandle>(
+        window: &W,
+        config: &ViewerConfig,
+        server_port: u16,
+    ) -> Result<(Self, ViewerHandle), WindowError>;
 
+    /// Execute all pending commands queued by `ViewerHandle::send()`.
+    ///
+    /// Must be called on the GUI thread, typically inside the platform
+    /// event loop callback.
+    pub fn process_commands(&self);
+}
+
+/// Thread-safe handle for sending commands to and receiving events from
+/// a `ViewerWindow`. `Send + Sync` — can be moved to any thread.
+pub struct ViewerHandle { /* ... */ }
+
+impl ViewerHandle {
     /// Send a command to the viewer's JavaScript layer.
     ///
-    /// Serializes the command to JSON and dispatches it via
-    /// `webview.evaluate_script()`. Non-blocking. Returns `Err` if
-    /// the window has been closed.
+    /// Serializes the command to JSON and queues it for execution by
+    /// `ViewerWindow::process_commands()`. Non-blocking.
     pub fn send(&self, command: ViewerCommand) -> Result<(), WindowError>;
 
     /// Drain all pending events from the viewer.
@@ -159,7 +175,7 @@ impl ViewerWindow {
     /// returns an empty Vec if no events are pending.
     pub fn poll_events(&self) -> Vec<ViewerEvent>;
 
-    /// Close the viewer window and release its resources.
+    /// Mark this handle as closed, dropping the command sender.
     pub fn close(self);
 }
 
@@ -171,6 +187,8 @@ pub enum WindowError {
     Closed,
     /// Failed to serialize a command to JSON.
     Serialization(serde_json::Error),
+    /// The JavaScript evaluate_script call failed.
+    ScriptEvaluation(String),
 }
 ```
 
@@ -299,7 +317,7 @@ pub enum VitrineError {
 | Crate | Hides |
 |---|---|
 | vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol |
-| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), thread/event-loop ownership strategy, HTML/JS/CSS asset embedding and injection, `evaluate_script()` dispatch mechanics, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems |
+| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems. The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
 | vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing |
 | vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |
 
@@ -362,6 +380,18 @@ Note: `vitrine-types` is the shallowest crate. Its existence is justified by the
 **Decision:** Hard-code the bind address to `127.0.0.1:0`. No configuration option to change this.
 
 **Consequences:** The server is never network-accessible, eliminating an entire class of security concerns (unauthorized access to local files, CORS configuration, authentication). The cost is that the viewer cannot be accessed from another machine — but this is a desktop application serving a local webview, so remote access is not a use case. Making this non-configurable (no "bind address" in `ViewerConfig`) means it cannot be accidentally changed to `0.0.0.0`.
+
+---
+
+## ADR-008: Library does not own the event loop (raw-window-handle approach)
+
+**Context:** On macOS, the tao `EventLoop` must be created on the main thread. Session 3's design spawned the event loop on a background thread, which crashes on macOS. Additionally, Session 5 will integrate with Iced, which runs its own winit event loop on main — two event loops cannot coexist on the same thread.
+
+**Decision:** `vitrine-window` does not create or own an event loop. `ViewerWindow::new()` accepts any `&impl HasWindowHandle` (from `raw-window-handle 0.6`) and attaches a `wry::WebView` to the caller's window. The caller creates the window and drives the event loop. A separate `ViewerHandle` struct provides thread-safe command/event channels.
+
+**Alternatives considered:** (A) This approach — library is event-loop-agnostic. (B) Library requires a `tao::EventLoopProxy` and the caller runs tao's event loop on main — rejected because it couples the library to tao and complicates Iced integration.
+
+**Consequences:** The library works with any windowing library (tao, winit, SDL2) that implements `raw-window-handle 0.6`. The caller is responsible for calling `ViewerWindow::process_commands()` inside their event loop to flush queued commands. `tao` moves from a library dependency to a dev-dependency (used only in the example binary). The cost is a two-struct API (`ViewerWindow` + `ViewerHandle`) instead of a single handle, because `wry::WebView` is not `Send`.
 
 ---
 
