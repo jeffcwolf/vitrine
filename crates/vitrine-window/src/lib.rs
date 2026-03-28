@@ -558,6 +558,174 @@ mod tests {
         assert!(events.is_empty(), "should return empty vec when no events");
     }
 
+    // --- Overlay command serialization ---
+
+    #[test]
+    fn wrap_command_add_overlay_contains_geometry() {
+        let cmd = ViewerCommand::AddOverlay(vitrine_types::Overlay {
+            id: "rect-1".to_string(),
+            group: Some("annotations".to_string()),
+            geometry: vitrine_types::OverlayGeometry::Rect {
+                region: vitrine_types::Region {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.3,
+                    h: 0.3,
+                },
+            },
+            style: vitrine_types::OverlayStyle {
+                stroke_color: "#ff0000".to_string(),
+                fill_color: None,
+                stroke_width: 2.0,
+            },
+            label: None,
+            data: None,
+            interactive: true,
+        });
+        let script = wrap_command_as_script(&cmd).expect("serialization should succeed");
+        assert!(
+            script.contains("\"type\":\"AddOverlay\""),
+            "script should contain AddOverlay type tag: {script}"
+        );
+        assert!(
+            script.contains("\"id\":\"rect-1\""),
+            "script should contain overlay id: {script}"
+        );
+        assert!(
+            script.contains("\"Rect\""),
+            "script should contain geometry type: {script}"
+        );
+    }
+
+    #[test]
+    fn wrap_command_clear_overlays_with_group() {
+        let cmd = ViewerCommand::ClearOverlays {
+            group: Some("annotations".to_string()),
+        };
+        let script = wrap_command_as_script(&cmd).expect("serialization should succeed");
+        assert!(
+            script.contains("\"type\":\"ClearOverlays\""),
+            "script should contain ClearOverlays type tag: {script}"
+        );
+        assert!(
+            script.contains("\"annotations\""),
+            "script should contain group name: {script}"
+        );
+    }
+
+    #[test]
+    fn wrap_command_add_overlays_contains_array() {
+        let cmd = ViewerCommand::AddOverlays {
+            overlays: vec![vitrine_types::Overlay {
+                id: "o1".to_string(),
+                group: None,
+                geometry: vitrine_types::OverlayGeometry::Circle {
+                    cx: 0.5,
+                    cy: 0.5,
+                    r: 0.1,
+                },
+                style: vitrine_types::OverlayStyle {
+                    stroke_color: "#0000ff".to_string(),
+                    fill_color: None,
+                    stroke_width: 1.0,
+                },
+                label: None,
+                data: None,
+                interactive: false,
+            }],
+        };
+        let script = wrap_command_as_script(&cmd).expect("serialization should succeed");
+        assert!(
+            script.contains("\"type\":\"AddOverlays\""),
+            "script should contain AddOverlays type tag: {script}"
+        );
+        assert!(
+            script.contains("\"o1\""),
+            "script should contain overlay id: {script}"
+        );
+    }
+
+    #[test]
+    fn wrap_command_highlight_region_contains_color() {
+        let cmd = ViewerCommand::HighlightRegion {
+            region: vitrine_types::Region {
+                x: 0.2,
+                y: 0.2,
+                w: 0.5,
+                h: 0.5,
+            },
+            color: "rgba(255,255,0,0.5)".to_string(),
+            duration_ms: Some(1000),
+        };
+        let script = wrap_command_as_script(&cmd).expect("serialization should succeed");
+        assert!(
+            script.contains("\"type\":\"HighlightRegion\""),
+            "script should contain HighlightRegion type tag: {script}"
+        );
+        assert!(
+            script.contains("rgba(255,255,0,0.5)"),
+            "script should contain color: {script}"
+        );
+    }
+
+    // --- Overlay event parsing ---
+
+    #[test]
+    fn parse_ipc_message_overlay_clicked() {
+        let raw = r#"{"type":"OverlayClicked","id":"rect-1","data":{"note":"test"}}"#;
+        let event = parse_ipc_message(raw).expect("should parse OverlayClicked event");
+        match event {
+            ViewerEvent::OverlayClicked { id, data } => {
+                assert_eq!(id, "rect-1");
+                assert!(data.is_some(), "data should be present");
+            }
+            other => panic!("expected OverlayClicked, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_ipc_message_overlay_clicked_without_data() {
+        let raw = r#"{"type":"OverlayClicked","id":"rect-1","data":null}"#;
+        let event = parse_ipc_message(raw).expect("should parse OverlayClicked event");
+        match event {
+            ViewerEvent::OverlayClicked { id, data } => {
+                assert_eq!(id, "rect-1");
+                assert!(data.is_none(), "data should be None for null");
+            }
+            other => panic!("expected OverlayClicked, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_ipc_message_region_selected() {
+        let raw = r#"{"type":"RegionSelected","region":{"x":0.1,"y":0.2,"w":0.3,"h":0.4}}"#;
+        let event = parse_ipc_message(raw).expect("should parse RegionSelected event");
+        match event {
+            ViewerEvent::RegionSelected { region } => {
+                assert!((region.x - 0.1).abs() < f64::EPSILON);
+                assert!((region.y - 0.2).abs() < f64::EPSILON);
+                assert!((region.w - 0.3).abs() < f64::EPSILON);
+                assert!((region.h - 0.4).abs() < f64::EPSILON);
+            }
+            other => panic!("expected RegionSelected, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_ipc_message_viewport_changed() {
+        let raw =
+            r#"{"type":"ViewportChanged","bounds":{"x":0.0,"y":0.0,"w":1.0,"h":1.0},"zoom":2.5}"#;
+        let event = parse_ipc_message(raw).expect("should parse ViewportChanged event");
+        match event {
+            ViewerEvent::ViewportChanged { bounds, zoom } => {
+                assert!((bounds.x).abs() < f64::EPSILON);
+                assert!((bounds.w - 1.0).abs() < f64::EPSILON);
+                assert!((zoom - 2.5).abs() < f64::EPSILON);
+            }
+            other => panic!("expected ViewportChanged, got: {other:?}"),
+        }
+    }
+
     #[test]
     fn viewer_handle_send_returns_closed_when_receiver_dropped() {
         let (command_tx, command_rx) = crossbeam_channel::unbounded::<String>();

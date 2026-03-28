@@ -15,8 +15,12 @@
 //! 1. Starts the vitrine-server in the directory containing the given image.
 //! 2. Creates a tao window and event loop on the main thread.
 //! 3. Attaches a `ViewerWindow` to the tao window.
-//! 4. Spawns a background thread that waits for `Ready`, sends `LoadImage`,
-//!    and prints all received events.
+//! 4. Spawns a background thread that:
+//!    - Waits for `Ready`, sends `LoadImage`.
+//!    - After 1 second: adds a red rectangle, blue circle, and green triangle.
+//!    - After 3 more seconds: navigates to the rectangle region.
+//!    - After 2 more seconds: clears all overlays.
+//!    - Prints all received events throughout.
 //! 5. Runs the tao event loop on main (blocking), processing queued commands.
 //!
 //! # Requirements
@@ -26,18 +30,21 @@
 //! - A test image file (JPEG, PNG, or TIFF).
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::window::WindowBuilder;
-use vitrine_types::{ImageSource, ViewerCommand, ViewerConfig, ViewerEvent};
+use vitrine_types::{
+    ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ViewerCommand, ViewerConfig,
+    ViewerEvent,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage: wry_test <path/to/image>");
-        eprintln!("Opens a viewer window displaying the given image.");
+        eprintln!("Opens a viewer window displaying the given image with overlay demo.");
         std::process::exit(1);
     }
 
@@ -92,34 +99,15 @@ fn main() {
 
     println!("Webview attached, spawning event monitor thread...");
 
-    // Background thread: wait for Ready, send LoadImage, print events.
+    // Background thread: overlay demo sequence.
     std::thread::spawn(move || {
-        let mut image_sent = false;
-        loop {
-            for event in handle.poll_events() {
-                println!("Event: {event:?}");
-                if matches!(event, ViewerEvent::Ready) && !image_sent {
-                    println!("Ready received, sending LoadImage...");
-                    let cmd = ViewerCommand::LoadImage {
-                        source: ImageSource::LocalDirect {
-                            file_path: PathBuf::from(&filename),
-                        },
-                    };
-                    handle.send(cmd).expect("failed to send LoadImage command");
-                    image_sent = true;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        overlay_demo(handle, filename);
     });
 
     // Run the tao event loop on main. This is required on macOS.
     println!("Running event loop on main thread. Close the window to exit.");
     event_loop.run(move |event, _, control_flow| {
-        // Use Poll so we regularly process queued commands from the handle.
         *control_flow = ControlFlow::Poll;
-
-        // Execute any commands queued by the background thread.
         viewer.process_commands();
 
         if let Event::WindowEvent {
@@ -130,4 +118,177 @@ fn main() {
             *control_flow = ControlFlow::Exit;
         }
     });
+}
+
+/// Run the overlay demonstration sequence on a background thread.
+fn overlay_demo(handle: vitrine_window::ViewerHandle, filename: String) {
+    let mut image_loaded = false;
+    let mut overlays_added = false;
+    let mut navigated = false;
+    let mut cleared = false;
+    let mut image_loaded_time: Option<Instant> = None;
+
+    loop {
+        // Drain and print all events.
+        for event in handle.poll_events() {
+            println!("Event: {event:?}");
+
+            match &event {
+                ViewerEvent::Ready => {
+                    println!("Ready received, sending LoadImage...");
+                    let cmd = ViewerCommand::LoadImage {
+                        source: ImageSource::LocalDirect {
+                            file_path: PathBuf::from(&filename),
+                        },
+                    };
+                    handle.send(cmd).expect("failed to send LoadImage");
+                }
+                ViewerEvent::ImageLoaded { width, height } => {
+                    println!("Image loaded: {width}x{height}");
+                    image_loaded = true;
+                    image_loaded_time = Some(Instant::now());
+                }
+                ViewerEvent::OverlayClicked { id, data } => {
+                    println!(">>> Overlay clicked: id={id}, data={data:?}");
+                }
+                ViewerEvent::RegionSelected { region } => {
+                    println!(
+                        ">>> Region selected: x={:.3} y={:.3} w={:.3} h={:.3}",
+                        region.x, region.y, region.w, region.h
+                    );
+                }
+                ViewerEvent::ViewportChanged { bounds, zoom } => {
+                    println!(
+                        "Viewport: x={:.3} y={:.3} w={:.3} h={:.3} zoom={:.2}",
+                        bounds.x, bounds.y, bounds.w, bounds.h, zoom
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(loaded_at) = image_loaded_time {
+            let elapsed = loaded_at.elapsed();
+
+            // After 1 second: add overlays.
+            if image_loaded && !overlays_added && elapsed >= Duration::from_secs(1) {
+                println!("Adding overlays...");
+                add_demo_overlays(&handle);
+                overlays_added = true;
+            }
+
+            // After 4 seconds total: navigate to the rectangle region.
+            if overlays_added && !navigated && elapsed >= Duration::from_secs(4) {
+                println!("Navigating to rectangle region...");
+                handle
+                    .send(ViewerCommand::NavigateTo {
+                        region: Region {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.3,
+                            h: 0.3,
+                        },
+                        zoom: None,
+                    })
+                    .expect("failed to send NavigateTo");
+
+                // Also highlight the region briefly.
+                handle
+                    .send(ViewerCommand::HighlightRegion {
+                        region: Region {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.3,
+                            h: 0.3,
+                        },
+                        color: "rgba(255, 255, 0, 0.5)".to_string(),
+                        duration_ms: Some(1500),
+                    })
+                    .expect("failed to send HighlightRegion");
+
+                navigated = true;
+            }
+
+            // After 6 seconds total: clear all overlays.
+            if navigated && !cleared && elapsed >= Duration::from_secs(6) {
+                println!("Clearing all overlays...");
+                handle
+                    .send(ViewerCommand::ClearOverlays { group: None })
+                    .expect("failed to send ClearOverlays");
+                cleared = true;
+                println!("Demo complete. Try shift+drag to select a region, or close the window.");
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Add the three demo overlays: red rectangle, blue circle, green triangle.
+fn add_demo_overlays(handle: &vitrine_window::ViewerHandle) {
+    // Red rectangle at (0.1, 0.1) size (0.3, 0.3).
+    handle
+        .send(ViewerCommand::AddOverlay(Overlay {
+            id: "rect-red".to_string(),
+            group: Some("demo".to_string()),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.3,
+                    h: 0.3,
+                },
+            },
+            style: OverlayStyle {
+                stroke_color: "#ff0000".to_string(),
+                fill_color: Some("rgba(255, 0, 0, 0.15)".to_string()),
+                stroke_width: 2.0,
+            },
+            label: None,
+            data: Some(serde_json::json!({"shape": "rectangle"})),
+            interactive: true,
+        }))
+        .expect("failed to send AddOverlay rect");
+
+    // Blue circle at center (0.5, 0.5) radius 0.1.
+    handle
+        .send(ViewerCommand::AddOverlay(Overlay {
+            id: "circle-blue".to_string(),
+            group: Some("demo".to_string()),
+            geometry: OverlayGeometry::Circle {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.1,
+            },
+            style: OverlayStyle {
+                stroke_color: "#0000ff".to_string(),
+                fill_color: Some("rgba(0, 0, 255, 0.15)".to_string()),
+                stroke_width: 2.0,
+            },
+            label: None,
+            data: Some(serde_json::json!({"shape": "circle"})),
+            interactive: true,
+        }))
+        .expect("failed to send AddOverlay circle");
+
+    // Green triangle (interactive).
+    handle
+        .send(ViewerCommand::AddOverlay(Overlay {
+            id: "tri-green".to_string(),
+            group: Some("demo".to_string()),
+            geometry: OverlayGeometry::Polygon {
+                points: vec![(0.7, 0.2), (0.9, 0.2), (0.8, 0.4)],
+            },
+            style: OverlayStyle {
+                stroke_color: "#00ff00".to_string(),
+                fill_color: Some("rgba(0, 255, 0, 0.15)".to_string()),
+                stroke_width: 2.0,
+            },
+            label: None,
+            data: Some(serde_json::json!({"shape": "triangle"})),
+            interactive: true,
+        }))
+        .expect("failed to send AddOverlay polygon");
+
+    println!("Three demo overlays added (rect, circle, triangle). Click them!");
 }
