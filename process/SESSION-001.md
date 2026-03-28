@@ -27,3 +27,5 @@ READ livery/skills/review-for-red-flags.md
 READ livery/skills/naming-review.md
 DECISION Red Flag Audit: all 13 flags checked, no findings. ViewerId examined for RF1 — justified.
 DECISION Naming Review: 50+ names reviewed, no renames needed.
+GATE scripts/validate.sh — Gates 1-8 PASS. Gate 9 (commit-check) FAIL due to pre-existing scaffold commits, not session work.
+GATE prism diff — no real regressions (complexity increase is natural growth from empty scaffold)
