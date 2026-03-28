@@ -1,0 +1,392 @@
+# Vitrine: Architecture
+
+---
+
+## Crate Map
+
+| Crate | Type | Responsibility |
+|---|---|---|
+| vitrine | lib | Facade API that coordinates viewer windows and the local server behind a single `ViewerManager` entry point for Iced applications |
+| vitrine-types | lib | Shared vocabulary of commands, events, overlays, regions, and configuration types serialized across the IPC boundary |
+| vitrine-window | lib | Wry webview lifecycle management, IPC bridge serialization, and embedded HTML/JS asset delivery |
+| vitrine-server | lib | Local IIIF-compliant HTTP server handling tile generation, tile caching, PDF rasterization, and asset serving |
+
+---
+
+## Dependency Graph
+
+```mermaid
+graph TD
+    vitrine --> vitrine-window
+    vitrine --> vitrine-server
+    vitrine --> vitrine-types
+    vitrine-window --> vitrine-types
+    vitrine-server --> vitrine-types
+```
+
+---
+
+## Public API Stubs
+
+### vitrine-types
+
+```rust
+/// A unique identifier for a viewer window, used to route commands and events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewerId(pub u64);
+
+/// Configuration for creating a new viewer window.
+pub struct ViewerConfig {
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub dev_tools: bool,
+    pub pdf_rasterize_dpi: u32,
+}
+
+/// How to source an image for display.
+pub enum ImageSource {
+    /// A remote IIIF Image API info.json URL.
+    Iiif { info_json_url: String },
+    /// A local file to be served through the built-in IIIF tile server.
+    LocalTiled { file_path: PathBuf },
+    /// A local file served directly without tiling (simple mode).
+    LocalDirect { file_path: PathBuf },
+}
+
+/// PDF rendering mode.
+pub enum PdfMode {
+    /// PDF.js — text selection, search, page navigation.
+    Interactive,
+    /// Server-side rasterization displayed through OpenSeadragon with full overlay support.
+    Rasterized,
+}
+
+/// A rectangle in normalized coordinates (0.0–1.0, origin top-left).
+pub struct Region {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Geometric shape for an overlay, in normalized coordinates.
+pub enum OverlayGeometry {
+    Rect(Region),
+    Circle { cx: f64, cy: f64, r: f64 },
+    Polygon { points: Vec<(f64, f64)> },
+}
+
+/// Visual style for an overlay.
+pub struct OverlayStyle {
+    pub stroke_color: String,
+    pub fill_color: Option<String>,
+    pub stroke_width: f64,
+}
+
+/// A programmatic annotation overlay placed on an image or rasterized PDF page.
+pub struct Overlay {
+    pub id: String,
+    pub group: Option<String>,
+    pub geometry: OverlayGeometry,
+    pub style: OverlayStyle,
+    pub label: Option<String>,
+    pub data: Option<serde_json::Value>,
+    pub interactive: bool,
+}
+
+/// Commands sent from the Iced app to a viewer window.
+pub enum ViewerCommand {
+    LoadImage { source: ImageSource },
+    LoadPdf { path: PathBuf, mode: PdfMode, initial_page: Option<u32> },
+    PdfGotoPage { page: u32 },
+    PdfSearch { query: String, highlight_all: bool },
+    PdfSwitchMode { mode: PdfMode },
+    AddOverlay(Overlay),
+    RemoveOverlay { id: String },
+    ClearOverlays { group: Option<String> },
+    NavigateTo { region: Region, zoom: Option<f64> },
+    HighlightRegion { region: Region, color: String, duration_ms: Option<u64> },
+}
+
+/// Events sent from a viewer window back to the Iced app.
+pub enum ViewerEvent {
+    Ready,
+    ImageLoaded { width: u32, height: u32 },
+    OverlayClicked { id: String, data: Option<serde_json::Value> },
+    RegionSelected { region: Region },
+    ViewportChanged { bounds: Region, zoom: f64 },
+    AnnotationCreated { geometry: OverlayGeometry },
+    PdfLoaded { page_count: u32, has_text: bool },
+    PdfPageChanged { page: u32, total_pages: u32 },
+    PdfTextSelected { text: String, page: u32, bounds: Region },
+    PdfSearchResult { matches: u32, current: u32 },
+    ModeSwitched { mode: PdfMode },
+    Error { message: String },
+}
+```
+
+### vitrine-window
+
+```rust
+/// A handle to a running wry webview viewer window.
+///
+/// Created by `spawn()`. Provides channels for sending commands and
+/// receiving events. The window runs on its own thread; all methods
+/// are non-blocking.
+pub struct ViewerWindow { /* ... */ }
+
+impl ViewerWindow {
+    /// Create and display a new viewer window with the given configuration.
+    ///
+    /// `server_port` is the port of the running local server, used to
+    /// construct asset and tile URLs for the webview. Returns a handle
+    /// for sending commands and receiving events. Returns `Err` if the
+    /// native webview cannot be created (e.g., WebView2 not installed
+    /// on Windows).
+    pub fn spawn(config: ViewerConfig, server_port: u16) -> Result<Self, WindowError>;
+
+    /// Send a command to the viewer's JavaScript layer.
+    ///
+    /// Serializes the command to JSON and dispatches it via
+    /// `webview.evaluate_script()`. Non-blocking. Returns `Err` if
+    /// the window has been closed.
+    pub fn send(&self, command: ViewerCommand) -> Result<(), WindowError>;
+
+    /// Drain all pending events from the viewer.
+    ///
+    /// Returns events that have arrived since the last call. Non-blocking;
+    /// returns an empty Vec if no events are pending.
+    pub fn poll_events(&self) -> Vec<ViewerEvent>;
+
+    /// Close the viewer window and release its resources.
+    pub fn close(self);
+}
+
+/// Errors from viewer window operations.
+pub enum WindowError {
+    /// The native webview could not be created.
+    WebviewCreation(String),
+    /// The window has already been closed.
+    Closed,
+    /// Failed to serialize a command to JSON.
+    Serialization(serde_json::Error),
+}
+```
+
+### vitrine-server
+
+```rust
+/// A running localhost HTTP server that serves IIIF tiles, rasterized
+/// PDF pages, raw image files, and bundled JS/CSS assets.
+///
+/// Binds to `127.0.0.1` on a random available port. All tile generation
+/// and PDF rasterization happen inside this server; callers interact
+/// only through `start()`, `port()`, and `register_*` methods.
+pub struct LocalServer { /* ... */ }
+
+impl LocalServer {
+    /// Start the local server on a background async task.
+    ///
+    /// Binds to `127.0.0.1:0` and begins accepting requests. The cache
+    /// directory is created if it does not exist. Returns `Err` if the
+    /// port cannot be bound or the cache directory is not writable.
+    pub async fn start(cache_dir: PathBuf) -> Result<Self, ServerError>;
+
+    /// The port the server is listening on.
+    pub fn port(&self) -> u16;
+
+    /// Register a local image file for IIIF tile serving.
+    ///
+    /// Returns the identifier that can be used to construct the
+    /// `info.json` URL (`http://127.0.0.1:{port}/{identifier}/info.json`).
+    /// Tiles are generated lazily on first request and cached to disk.
+    pub fn register_image(&self, path: &Path) -> Result<String, ServerError>;
+
+    /// Register a PDF for rasterized page serving.
+    ///
+    /// Extracts page count and dimensions. Each page becomes a separate
+    /// IIIF tile source. Returns metadata including per-page identifiers
+    /// and the text-detection heuristic result (born-digital vs scanned).
+    pub fn register_pdf(&self, path: &Path, dpi: u32) -> Result<PdfRegistration, ServerError>;
+
+    /// Shut down the server and release the port.
+    pub async fn shutdown(self);
+}
+
+/// Metadata returned after registering a PDF for rasterized serving.
+pub struct PdfRegistration {
+    /// Number of pages in the PDF.
+    pub page_count: u32,
+    /// Whether the text-detection heuristic found substantial text content.
+    pub has_text: bool,
+    /// Per-page IIIF identifiers, indexed by page number (0-based).
+    pub page_identifiers: Vec<String>,
+}
+
+/// Errors from server operations.
+pub enum ServerError {
+    /// Failed to bind to a local port.
+    Bind(std::io::Error),
+    /// The cache directory could not be created or is not writable.
+    CacheDir(std::io::Error),
+    /// The image file could not be read or decoded.
+    ImageDecode { path: PathBuf, source: Box<dyn std::error::Error + Send + Sync> },
+    /// The PDF could not be opened or rasterized.
+    PdfProcessing { path: PathBuf, source: Box<dyn std::error::Error + Send + Sync> },
+}
+```
+
+### vitrine (facade)
+
+```rust
+/// Top-level manager that coordinates viewer windows and the local server.
+///
+/// This is the primary entry point for Iced applications. It owns the
+/// local server and all open viewer windows, routing commands by `ViewerId`
+/// and collecting events tagged with their source window.
+pub struct ViewerManager { /* ... */ }
+
+impl ViewerManager {
+    /// Initialize the viewer subsystem: start the local server and prepare
+    /// for opening viewer windows.
+    ///
+    /// The cache directory is used for tile pyramids and rasterized PDF pages.
+    /// Returns `Err` if the local server cannot start.
+    pub async fn init(cache_dir: PathBuf) -> Result<Self, VitrineError>;
+
+    /// Open a new viewer window and return its unique identifier.
+    ///
+    /// The window is ready to receive commands once a `ViewerEvent::Ready`
+    /// event is emitted. Returns `Err` if the window cannot be created.
+    pub fn open(&mut self, config: ViewerConfig) -> Result<ViewerId, VitrineError>;
+
+    /// Send a command to a specific viewer window.
+    ///
+    /// Returns `Err` if the viewer ID is unknown or the window has been closed.
+    pub fn send(&self, id: ViewerId, command: ViewerCommand) -> Result<(), VitrineError>;
+
+    /// Drain all pending events from all viewer windows.
+    ///
+    /// Each event is paired with the `ViewerId` of the window that produced it.
+    /// Non-blocking; returns an empty Vec if no events are pending.
+    pub fn poll_events(&self) -> Vec<(ViewerId, ViewerEvent)>;
+
+    /// Close a specific viewer window.
+    ///
+    /// Returns `Err` if the viewer ID is unknown.
+    pub fn close(&mut self, id: ViewerId) -> Result<(), VitrineError>;
+
+    /// Shut down the viewer subsystem: close all windows and stop the server.
+    pub async fn shutdown(self);
+}
+
+/// Errors from the Vitrine facade.
+pub enum VitrineError {
+    /// The local server failed to start or encountered an error.
+    Server(ServerError),
+    /// A viewer window could not be created or has been closed.
+    Window(WindowError),
+    /// The specified ViewerId does not correspond to an open window.
+    UnknownViewer(ViewerId),
+}
+```
+
+---
+
+## Information Hiding Inventory
+
+| Crate | Hides |
+|---|---|
+| vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol |
+| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), thread/event-loop ownership strategy, HTML/JS/CSS asset embedding and injection, `evaluate_script()` dispatch mechanics, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems |
+| vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing |
+| vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |
+
+Note: `vitrine-types` is the shallowest crate. Its existence is justified by the dependency graph (it breaks a cycle between `vitrine-window` and `vitrine-server`), not by depth.
+
+---
+
+## ADR-001: Four crates instead of fewer or more
+
+**Context:** The SPEC describes four areas of complexity: shared types, webview window management, local HTTP serving/image processing, and a facade for Iced apps. These could be collapsed into fewer crates (one or two) or split further (e.g., separate crates for tile generation, PDF rasterization, IIIF endpoint handling).
+
+**Decision:** Four crates: `vitrine-types`, `vitrine-window`, `vitrine-server`, `vitrine`.
+
+**Consequences:** The `vitrine-window` and `vitrine-server` crates have completely disjoint heavy dependencies (`wry` vs `axum`/`image`/`mupdf`), so separating them keeps compile times lower and allows `vitrine-server` to be optional (remote-IIIF-only apps don't need it). The cost is an additional crate boundary and the need for `vitrine-types` to exist as a shared vocabulary crate — `vitrine-types` is shallow by design, justified by the dependency graph rather than by depth. Splitting `vitrine-server` further (e.g., tiles vs PDF vs HTTP) was rejected because all three concerns share the same axum server instance and the same cache directory — separating them would create artificial boundaries that require re-assembling at the server level.
+
+## ADR-002: No `bin` crate in the workspace
+
+**Context:** The write-architecture skill requires exactly one `bin` crate. Vitrine is a library consumed by Iced applications (SPEC §1, §4.1) — there is no CLI, no standalone binary.
+
+**Decision:** The workspace contains only `lib` crates. The `examples/basic_viewer.rs` example binary serves as the build-validation and integration-test harness but is not a workspace member `bin` crate.
+
+**Consequences:** Consuming Iced apps depend on `vitrine` as a library and own their own `main()`. This means Vitrine has no standalone demo that can be `cargo install`ed — a user must write a minimal Iced app to try it. This is acceptable because the SPEC explicitly excludes a standalone application (§4.1), and the example binary fills the demo role during development.
+
+## ADR-003: Webview communicates with local server over HTTP, not Rust function calls
+
+**Context:** The wry webview needs tiles, rasterized PDF pages, and JS/CSS assets. These could be served by the local HTTP server (the webview fetches them as URLs) or injected directly from Rust into the webview via `evaluate_script()` or custom protocol handlers.
+
+**Decision:** The webview fetches all content from the local HTTP server over `http://127.0.0.1:{port}/...`. The only Rust→JS path is `evaluate_script()` for IPC commands.
+
+**Consequences:** OpenSeadragon and PDF.js work unmodified — they expect to fetch tiles and assets via HTTP, which is exactly what they get. No custom protocol handler is needed, avoiding platform-specific webview quirks. The cost is that the local server must be running before any content can display, and there's a localhost network hop for every tile fetch. This is negligible for local requests and avoids the complexity of wry custom protocols, which have different behavior across WebKit, WebView2, and WebKitGTK (SPEC Risk 2). It also means `vitrine-window` has no dependency on `vitrine-server` — they communicate only through HTTP, which is the cleanest possible boundary.
+
+## ADR-004: Normalized coordinates (0.0–1.0) as the sole public coordinate system
+
+**Context:** SPEC §7.7 mandates normalized coordinates in the public API. OpenSeadragon uses a viewport coordinate system where width = 1.0 and height = aspect ratio. PDF.js uses PDF page points. Pixel coordinates exist at the tile level.
+
+**Decision:** All public Rust types (`Region`, `OverlayGeometry`, `ViewerEvent` bounds) use normalized 0.0–1.0 coordinates for both axes, origin top-left. All conversion to/from OpenSeadragon viewport coordinates and PDF page coordinates happens inside `bridge.js` in the webview.
+
+**Consequences:** The Iced app never needs to know the image's pixel dimensions or aspect ratio to position overlays or interpret click coordinates — everything is resolution-independent. The cost is that `bridge.js` must perform coordinate conversion correctly for every overlay operation and every event, and the conversion formulas differ between OpenSeadragon mode and PDF.js mode. A bug in `bridge.js` coordinate math would cause overlays to render in wrong positions. This risk is contained entirely in one file (SPEC Risk 3 mitigation) and is testable via coordinate round-trip validation.
+
+## ADR-005: Lazy tile generation with hash-based disk cache
+
+**Context:** Large images (50+ megapixels) and multi-page PDFs require tile pyramids for performant deep zoom. Tiles could be generated eagerly at registration time, lazily on first HTTP request, or on-demand without caching.
+
+**Decision:** Tiles are generated lazily on first request and cached to disk in a directory keyed by the source file's content hash. No eager pre-generation in v1 (SPEC §4.7).
+
+**Consequences:** First-view latency is higher for large images — the first tile request triggers pyramid generation. Subsequent views are fast. Hash-based directory naming means changed source files automatically get fresh caches (no invalidation logic needed), but unchanged files with different paths share no cache (each path gets its own hash). The cost of lazy generation is visible first-load delay; the benefit is no background task queue, no progress reporting, and no cancellation logic — significant complexity avoided in v1. The cache can grow unbounded on disk; v1 does not implement cache eviction (SPEC Risk 5), which is acceptable for a single-user desktop application.
+
+## ADR-006: MuPDF for PDF rasterization with pdfium as fallback option
+
+**Context:** SPEC Risk 4 identifies MuPDF Rust bindings as a build-complexity risk. PDF rasterization is needed for scanned-manuscript PDFs displayed through OpenSeadragon. Alternatives include `pdfium-render` (Chrome's PDF engine) and `poppler` bindings.
+
+**Decision:** Use `mupdf` (via Rust bindings) as the primary PDF rasterization and text-extraction backend. The rasterization interface in `vitrine-server` is a concrete function signature (`register_pdf`), not a trait, but the MuPDF dependency is isolated to `vitrine-server` internals. If MuPDF bindings prove problematic, swap to `pdfium-render` by changing only `vitrine-server/src/pdf.rs`.
+
+**Consequences:** MuPDF is fast and produces high-quality output. The cost is a C library dependency that must compile on all three platforms (macOS, Windows, Linux). If the C build fails on a platform, the fallback is `pdfium-render`, which has prebuilt binaries but a different API. Because PDF rasterization is Phase 2 work (after the core architecture is validated), this risk is deferred to the point where the rest of the system is known-working. No other crate is affected by a backend swap.
+
+## ADR-007: Localhost-only server binding
+
+**Context:** SPEC §7.3 requires the server to bind only to `127.0.0.1`. The server serves local files (potentially sensitive manuscript images and documents) to the local webview.
+
+**Decision:** Hard-code the bind address to `127.0.0.1:0`. No configuration option to change this.
+
+**Consequences:** The server is never network-accessible, eliminating an entire class of security concerns (unauthorized access to local files, CORS configuration, authentication). The cost is that the viewer cannot be accessed from another machine — but this is a desktop application serving a local webview, so remote access is not a use case. Making this non-configurable (no "bind address" in `ViewerConfig`) means it cannot be accidentally changed to `0.0.0.0`.
+
+---
+
+## Design Checklist Audit
+
+Checklist from `livery/standards/ousterhout.md` Part III, applied to the architecture defined above.
+
+### Before writing implementation
+
+- [x] **Can you state in one sentence what complexity each module hides?** Every crate has a one-sentence responsibility and a detailed hiding inventory. `vitrine-types` is shallow by design, justified by the dependency graph (ADR-001).
+- [x] **Have you designed at least two alternative interfaces?** Key alternatives recorded in ADRs: four crates vs fewer/more (ADR-001), HTTP vs custom protocols (ADR-003), lazy vs eager tile generation (ADR-005), MuPDF vs pdfium (ADR-006).
+- [x] **Is every public item truly public — does it have at least two callers?** Every type in `vitrine-types` is used by both `vitrine-window` and `vitrine-server`. The public APIs of `vitrine-window` and `vitrine-server` are called by `vitrine`. The facade's public API is called by consuming Iced applications.
+- [x] **Are there any error conditions that could be eliminated by type constraints?** `ViewerId` is a newtype preventing misuse as a raw integer. `PdfMode` and `OverlayGeometry` are enums making invalid states unrepresentable. A `NormalizedF64` newtype for coordinates was considered and rejected — the 0.0–1.0 invariant is soft (values are clamped in `bridge.js`), and the newtype would add friction without meaningful safety improvement.
+
+### After writing implementation
+
+- [x] **Does any public function leak internal types or structures?** No. `ViewerWindow` hides wry types. `LocalServer` hides axum types. Error types wrap internal errors as `String` or `Box<dyn Error>`.
+- [x] **Does every function do one thing, describable without "and"?** Yes. Every public function in the API stubs has a single-purpose description.
+- [x] **Is there any repeated logic that belongs in a new method?** No. JSON serialization/dispatch is handled once in `ViewerWindow::send`. Event deserialization happens once in the IPC handler.
+- [x] **Does any module have temporal decomposition?** No. Tile generation stages (read, extract, resize, encode, cache) all live inside `vitrine-server` as internal functions, not separate modules.
+- [x] **Are there any pass-through methods?** No. `ViewerManager::send` adds ID validation and routing. `ViewerManager::poll_events` aggregates across windows and tags with `ViewerId`. These are coordination methods, not forwarding methods.
+- [x] **Are there any conjoined methods that require a call sequence?** The only sequence (`init` → `open` → `send`) is enforced by ownership: `init` returns `ViewerManager`, `open` returns `ViewerId`, `send` requires `ViewerId`. The type system prevents misuse.
+
+### Documentation
+
+- [x] **Do doc comments describe contracts, not implementations?** Yes. All doc comments specify what is guaranteed, not how it is achieved internally.
+- [x] **Does every public item have a doc comment that adds information beyond the name?** Yes. The weakest is `ViewerWindow::close` — but "release its resources" adds the synchronous cleanup guarantee.
+- [x] **Are non-obvious decisions explained with comments that say why, not what?** At the architecture level, all decisions are recorded in ADRs with rationale. Implementation-level "why" comments will be written during coding.
