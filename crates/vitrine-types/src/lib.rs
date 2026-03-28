@@ -1,9 +1,1033 @@
-//! Shared vocabulary of commands, events, overlays, regions, and configuration types serialized across the IPC boundary
+//! Shared vocabulary of commands, events, overlays, regions, and configuration
+//! types serialized across the IPC boundary.
+//!
+//! Every type in this crate is `Serialize + Deserialize + Debug + Clone` so it
+//! can be sent as JSON between the Rust host and the JavaScript viewer layer.
+//! Enums that cross the IPC boundary use `#[serde(tag = "type")]` so JavaScript
+//! can dispatch on a `"type"` field.
 //!
 //! See `ARCHITECTURE.md` for the module design and public API contract.
 
-/// Errors produced by this crate.
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// A unique identifier for a viewer window, used to route commands and events
+/// to the correct webview instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ViewerId(pub u64);
+
+/// Configuration for creating a new viewer window.
+///
+/// Controls the initial window dimensions, developer tools visibility,
+/// and PDF rasterization quality. Passed to `ViewerManager::open()`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewerConfig {
+    /// Window title shown in the title bar.
+    pub title: String,
+    /// Initial window width in logical pixels.
+    pub width: u32,
+    /// Initial window height in logical pixels.
+    pub height: u32,
+    /// Whether to open browser developer tools on launch.
+    pub dev_tools: bool,
+    /// DPI used when rasterizing PDF pages to images (applies to `PdfMode::Rasterized`).
+    pub pdf_rasterize_dpi: u32,
+}
+
+impl Default for ViewerConfig {
+    fn default() -> Self {
+        Self {
+            title: String::from("Vitrine Viewer"),
+            width: 1024,
+            height: 768,
+            dev_tools: false,
+            pdf_rasterize_dpi: 300,
+        }
+    }
+}
+
+/// How to source an image for display in the viewer.
+///
+/// Determines whether the image is fetched from a remote IIIF endpoint,
+/// served through the built-in tile server, or served directly as a
+/// single file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ImageSource {
+    /// A remote IIIF Image API `info.json` URL.
+    Iiif {
+        /// The full URL to the IIIF `info.json` descriptor.
+        info_json_url: String,
+    },
+    /// A local file served through the built-in IIIF tile server for
+    /// deep-zoom viewing of large images.
+    LocalTiled {
+        /// Path to the image file on disk.
+        file_path: PathBuf,
+    },
+    /// A local file served directly without tiling, suitable for images
+    /// up to ~20 megapixels.
+    LocalDirect {
+        /// Path to the image file on disk.
+        file_path: PathBuf,
+    },
+}
+
+/// PDF rendering mode, controlling how the viewer displays PDF content.
+///
+/// Interactive mode uses PDF.js for text selection and search.
+/// Rasterized mode converts pages to images for deep-zoom with overlays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum PdfMode {
+    /// PDF.js rendering with text selection, search, and page navigation.
+    Interactive,
+    /// Server-side rasterization displayed through OpenSeadragon with
+    /// full overlay support.
+    Rasterized,
+}
+
+/// A rectangle in normalized coordinates (0.0–1.0, origin top-left).
+///
+/// Used for viewport bounds, overlay positions, region selections, and
+/// navigation targets. Both axes are normalized independently: `x` and `w`
+/// span the image width, `y` and `h` span the image height.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Region {
+    /// Horizontal offset from the left edge (0.0 = left, 1.0 = right).
+    pub x: f64,
+    /// Vertical offset from the top edge (0.0 = top, 1.0 = bottom).
+    pub y: f64,
+    /// Width as a fraction of the image width.
+    pub w: f64,
+    /// Height as a fraction of the image height.
+    pub h: f64,
+}
+
+/// Geometric shape for an overlay, in normalized coordinates.
+///
+/// All coordinate values use the same 0.0–1.0 normalized system as `Region`.
+/// Conversion to OpenSeadragon viewport coordinates happens in `bridge.js`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum OverlayGeometry {
+    /// An axis-aligned rectangle.
+    Rect {
+        /// The rectangular bounds in normalized coordinates.
+        region: Region,
+    },
+    /// A circle defined by center and radius.
+    Circle {
+        /// Horizontal center (0.0–1.0).
+        cx: f64,
+        /// Vertical center (0.0–1.0).
+        cy: f64,
+        /// Radius as a fraction of the image width.
+        r: f64,
+    },
+    /// A closed polygon defined by vertex coordinates.
+    Polygon {
+        /// Ordered vertices as `(x, y)` pairs in normalized coordinates.
+        points: Vec<(f64, f64)>,
+    },
+}
+
+/// Visual style for an overlay drawn on the viewer canvas.
+///
+/// Colors are CSS color strings (e.g., `"#ff0000"`, `"rgba(0,0,0,0.5)"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayStyle {
+    /// CSS color for the overlay border stroke.
+    pub stroke_color: String,
+    /// Optional CSS color for the overlay fill. `None` means transparent.
+    pub fill_color: Option<String>,
+    /// Width of the border stroke in logical pixels.
+    pub stroke_width: f64,
+}
+
+/// A programmatic annotation overlay placed on an image or rasterized PDF page.
+///
+/// Overlays are created by the Iced app via `AddOverlay` commands and rendered
+/// on the viewer canvas. Interactive overlays emit `OverlayClicked` events
+/// when the user clicks them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Overlay {
+    /// Unique identifier for this overlay, used in `RemoveOverlay` commands
+    /// and `OverlayClicked` events.
+    pub id: String,
+    /// Optional group name for batch operations via `ClearOverlays`.
+    pub group: Option<String>,
+    /// The geometric shape and position of this overlay.
+    pub geometry: OverlayGeometry,
+    /// Visual styling (stroke, fill, width).
+    pub style: OverlayStyle,
+    /// Optional text label displayed on or near the overlay.
+    pub label: Option<String>,
+    /// Optional arbitrary JSON payload returned in `OverlayClicked` events.
+    pub data: Option<serde_json::Value>,
+    /// Whether clicking this overlay emits an `OverlayClicked` event.
+    pub interactive: bool,
+}
+
+/// Commands sent from the Iced app to a viewer window via the IPC bridge.
+///
+/// Each variant is serialized as JSON with a `"type"` field matching the
+/// variant name, which JavaScript's `handleCommand` uses to dispatch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ViewerCommand {
+    /// Load and display an image from the specified source.
+    LoadImage {
+        /// How to source the image.
+        source: ImageSource,
+    },
+    /// Load and display a PDF document.
+    LoadPdf {
+        /// Path to the PDF file on disk.
+        path: PathBuf,
+        /// Rendering mode (interactive or rasterized).
+        mode: PdfMode,
+        /// Optional page to display initially (1-based).
+        initial_page: Option<u32>,
+    },
+    /// Add a single overlay to the viewer.
+    AddOverlay(Overlay),
+    /// Add multiple overlays to the viewer in one command.
+    AddOverlays {
+        /// The overlays to add.
+        overlays: Vec<Overlay>,
+    },
+    /// Remove a single overlay by its identifier.
+    RemoveOverlay {
+        /// The `id` of the overlay to remove.
+        id: String,
+    },
+    /// Remove all overlays, optionally filtered by group.
+    ClearOverlays {
+        /// If `Some`, only remove overlays in this group. If `None`, remove all.
+        group: Option<String>,
+    },
+    /// Pan and zoom the viewer to show a specific region.
+    NavigateTo {
+        /// The target region in normalized coordinates.
+        region: Region,
+        /// Optional zoom level override.
+        zoom: Option<f64>,
+    },
+    /// Briefly highlight a region with a colored overlay that fades out.
+    HighlightRegion {
+        /// The region to highlight.
+        region: Region,
+        /// CSS color for the highlight.
+        color: String,
+        /// Duration in milliseconds before the highlight fades. Defaults to
+        /// a viewer-defined duration if `None`.
+        duration_ms: Option<u64>,
+    },
+    /// Apply a visual theme to the viewer.
+    SetTheme {
+        /// Theme name or configuration string.
+        theme: String,
+    },
+    /// Close the viewer window.
+    Close,
+}
+
+/// Events sent from a viewer window back to the Iced app via the IPC bridge.
+///
+/// Each variant is serialized as JSON with a `"type"` field matching the
+/// variant name, which the Rust IPC handler uses to deserialize.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ViewerEvent {
+    /// The viewer has finished loading and is ready to receive commands.
+    Ready,
+    /// An image has been loaded and its dimensions are known.
+    ImageLoaded {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+    },
+    /// An interactive overlay was clicked by the user.
+    OverlayClicked {
+        /// The `id` of the clicked overlay.
+        id: String,
+        /// The arbitrary JSON payload attached to the overlay, if any.
+        data: Option<serde_json::Value>,
+    },
+    /// The user selected a region on the image (e.g., by drawing a bounding box).
+    RegionSelected {
+        /// The selected region in normalized coordinates.
+        region: Region,
+    },
+    /// The visible viewport changed (pan or zoom).
+    ViewportChanged {
+        /// The visible bounds in normalized coordinates.
+        bounds: Region,
+        /// The current zoom level.
+        zoom: f64,
+    },
+    /// A non-recoverable error occurred in the viewer.
+    Error {
+        /// Human-readable error description.
+        message: String,
+    },
+}
+
+/// Errors produced by operations on vitrine-types.
 #[derive(Debug, thiserror::Error)]
 pub enum VitrineTypesError {
-    // Variants added as tests demand them.
+    /// Failed to serialize or deserialize a type to/from JSON.
+    #[error("JSON serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- ViewerId ---
+
+    #[test]
+    fn viewer_id_round_trip() {
+        let id = ViewerId(42);
+        let json = serde_json::to_string(&id).unwrap();
+        let back: ViewerId = serde_json::from_str(&json).unwrap();
+        assert_eq!(id, back, "ViewerId should survive JSON round-trip");
+    }
+
+    #[test]
+    fn viewer_id_is_hashable() {
+        use std::collections::HashMap;
+        let mut map = HashMap::new();
+        map.insert(ViewerId(1), "first");
+        map.insert(ViewerId(2), "second");
+        assert_eq!(map[&ViewerId(1)], "first");
+    }
+
+    // --- ViewerConfig ---
+
+    #[test]
+    fn viewer_config_round_trip() {
+        let config = ViewerConfig {
+            title: "Test Window".into(),
+            width: 800,
+            height: 600,
+            dev_tools: true,
+            pdf_rasterize_dpi: 150,
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: ViewerConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.title, "Test Window");
+        assert_eq!(back.width, 800);
+        assert_eq!(back.height, 600);
+        assert!(back.dev_tools);
+        assert_eq!(back.pdf_rasterize_dpi, 150);
+    }
+
+    #[test]
+    fn viewer_config_default_has_sensible_values() {
+        let config = ViewerConfig::default();
+        assert!(
+            !config.title.is_empty(),
+            "default title should not be empty"
+        );
+        assert!(config.width > 0, "default width should be positive");
+        assert!(config.height > 0, "default height should be positive");
+        assert!(!config.dev_tools, "dev_tools should default to false");
+        assert!(config.pdf_rasterize_dpi > 0, "DPI should be positive");
+    }
+
+    // --- ImageSource ---
+
+    #[test]
+    fn image_source_iiif_round_trip() {
+        let source = ImageSource::Iiif {
+            info_json_url: "https://example.com/info.json".into(),
+        };
+        let json = serde_json::to_string(&source).unwrap();
+        let back: ImageSource = serde_json::from_str(&json).unwrap();
+        match back {
+            ImageSource::Iiif { info_json_url } => {
+                assert_eq!(info_json_url, "https://example.com/info.json");
+            }
+            other => panic!("expected Iiif, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_source_iiif_has_type_tag() {
+        let source = ImageSource::Iiif {
+            info_json_url: "https://example.com/info.json".into(),
+        };
+        let json = serde_json::to_string(&source).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "Iiif",
+            "ImageSource::Iiif should serialize with type tag"
+        );
+    }
+
+    #[test]
+    fn image_source_local_tiled_round_trip() {
+        let source = ImageSource::LocalTiled {
+            file_path: PathBuf::from("/images/manuscript.tiff"),
+        };
+        let json = serde_json::to_string(&source).unwrap();
+        let back: ImageSource = serde_json::from_str(&json).unwrap();
+        match back {
+            ImageSource::LocalTiled { file_path } => {
+                assert_eq!(file_path, PathBuf::from("/images/manuscript.tiff"));
+            }
+            other => panic!("expected LocalTiled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_source_local_direct_round_trip() {
+        let source = ImageSource::LocalDirect {
+            file_path: PathBuf::from("/images/small.jpg"),
+        };
+        let json = serde_json::to_string(&source).unwrap();
+        let back: ImageSource = serde_json::from_str(&json).unwrap();
+        match back {
+            ImageSource::LocalDirect { file_path } => {
+                assert_eq!(file_path, PathBuf::from("/images/small.jpg"));
+            }
+            other => panic!("expected LocalDirect, got {other:?}"),
+        }
+    }
+
+    // --- PdfMode ---
+
+    #[test]
+    fn pdf_mode_interactive_round_trip() {
+        let mode = PdfMode::Interactive;
+        let json = serde_json::to_string(&mode).unwrap();
+        let back: PdfMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, PdfMode::Interactive);
+    }
+
+    #[test]
+    fn pdf_mode_rasterized_has_type_tag() {
+        let mode = PdfMode::Rasterized;
+        let json = serde_json::to_string(&mode).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "Rasterized");
+    }
+
+    // --- Region ---
+
+    #[test]
+    fn region_round_trip() {
+        let region = Region {
+            x: 0.1,
+            y: 0.2,
+            w: 0.5,
+            h: 0.3,
+        };
+        let json = serde_json::to_string(&region).unwrap();
+        let back: Region = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, region);
+    }
+
+    // --- OverlayGeometry ---
+
+    #[test]
+    fn overlay_geometry_rect_round_trip() {
+        let geom = OverlayGeometry::Rect {
+            region: Region {
+                x: 0.0,
+                y: 0.0,
+                w: 0.5,
+                h: 0.5,
+            },
+        };
+        let json = serde_json::to_string(&geom).unwrap();
+        let back: OverlayGeometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, geom);
+    }
+
+    #[test]
+    fn overlay_geometry_rect_has_type_tag() {
+        let geom = OverlayGeometry::Rect {
+            region: Region {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        };
+        let json = serde_json::to_string(&geom).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "Rect");
+    }
+
+    #[test]
+    fn overlay_geometry_circle_round_trip() {
+        let geom = OverlayGeometry::Circle {
+            cx: 0.5,
+            cy: 0.5,
+            r: 0.25,
+        };
+        let json = serde_json::to_string(&geom).unwrap();
+        let back: OverlayGeometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, geom);
+    }
+
+    #[test]
+    fn overlay_geometry_polygon_round_trip() {
+        let geom = OverlayGeometry::Polygon {
+            points: vec![(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)],
+        };
+        let json = serde_json::to_string(&geom).unwrap();
+        let back: OverlayGeometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, geom);
+    }
+
+    // --- OverlayStyle ---
+
+    #[test]
+    fn overlay_style_round_trip() {
+        let style = OverlayStyle {
+            stroke_color: "#ff0000".into(),
+            fill_color: Some("rgba(0,0,255,0.3)".into()),
+            stroke_width: 2.0,
+        };
+        let json = serde_json::to_string(&style).unwrap();
+        let back: OverlayStyle = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, style);
+    }
+
+    #[test]
+    fn overlay_style_null_fill_round_trip() {
+        let style = OverlayStyle {
+            stroke_color: "#000".into(),
+            fill_color: None,
+            stroke_width: 1.0,
+        };
+        let json = serde_json::to_string(&style).unwrap();
+        let back: OverlayStyle = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.fill_color, None);
+    }
+
+    // --- Overlay ---
+
+    #[test]
+    fn overlay_round_trip_with_data() {
+        let overlay = Overlay {
+            id: "annot-1".into(),
+            group: Some("highlights".into()),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.1,
+                    y: 0.2,
+                    w: 0.3,
+                    h: 0.4,
+                },
+            },
+            style: OverlayStyle {
+                stroke_color: "#00ff00".into(),
+                fill_color: None,
+                stroke_width: 1.5,
+            },
+            label: Some("Feature A".into()),
+            data: Some(serde_json::json!({"score": 0.95, "category": "ink"})),
+            interactive: true,
+        };
+        let json = serde_json::to_string(&overlay).unwrap();
+        let back: Overlay = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "annot-1");
+        assert_eq!(back.group.as_deref(), Some("highlights"));
+        assert_eq!(back.label.as_deref(), Some("Feature A"));
+        assert!(back.interactive);
+        assert_eq!(back.data.unwrap()["score"], 0.95);
+    }
+
+    #[test]
+    fn overlay_round_trip_minimal() {
+        let overlay = Overlay {
+            id: "min".into(),
+            group: None,
+            geometry: OverlayGeometry::Circle {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.1,
+            },
+            style: OverlayStyle {
+                stroke_color: "#000".into(),
+                fill_color: None,
+                stroke_width: 1.0,
+            },
+            label: None,
+            data: None,
+            interactive: false,
+        };
+        let json = serde_json::to_string(&overlay).unwrap();
+        let back: Overlay = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "min");
+        assert_eq!(back.group, None);
+        assert_eq!(back.data, None);
+    }
+
+    // --- ViewerCommand ---
+
+    #[test]
+    fn command_load_image_has_type_tag() {
+        let cmd = ViewerCommand::LoadImage {
+            source: ImageSource::Iiif {
+                info_json_url: "https://example.com/info.json".into(),
+            },
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "LoadImage",
+            "ViewerCommand::LoadImage must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_load_image_round_trip() {
+        let cmd = ViewerCommand::LoadImage {
+            source: ImageSource::LocalTiled {
+                file_path: PathBuf::from("/img/big.tiff"),
+            },
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::LoadImage { source } => match source {
+                ImageSource::LocalTiled { file_path } => {
+                    assert_eq!(file_path, PathBuf::from("/img/big.tiff"));
+                }
+                other => panic!("expected LocalTiled, got {other:?}"),
+            },
+            other => panic!("expected LoadImage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_load_pdf_round_trip() {
+        let cmd = ViewerCommand::LoadPdf {
+            path: PathBuf::from("/docs/paper.pdf"),
+            mode: PdfMode::Interactive,
+            initial_page: Some(3),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::LoadPdf {
+                path,
+                mode,
+                initial_page,
+            } => {
+                assert_eq!(path, PathBuf::from("/docs/paper.pdf"));
+                assert_eq!(mode, PdfMode::Interactive);
+                assert_eq!(initial_page, Some(3));
+            }
+            other => panic!("expected LoadPdf, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_add_overlay_round_trip() {
+        let cmd = ViewerCommand::AddOverlay(Overlay {
+            id: "test".into(),
+            group: None,
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+            },
+            style: OverlayStyle {
+                stroke_color: "#f00".into(),
+                fill_color: None,
+                stroke_width: 1.0,
+            },
+            label: None,
+            data: None,
+            interactive: false,
+        });
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "AddOverlay");
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::AddOverlay(overlay) => assert_eq!(overlay.id, "test"),
+            other => panic!("expected AddOverlay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_add_overlays_round_trip() {
+        let cmd = ViewerCommand::AddOverlays {
+            overlays: vec![Overlay {
+                id: "batch-1".into(),
+                group: Some("g".into()),
+                geometry: OverlayGeometry::Circle {
+                    cx: 0.5,
+                    cy: 0.5,
+                    r: 0.1,
+                },
+                style: OverlayStyle {
+                    stroke_color: "#000".into(),
+                    fill_color: None,
+                    stroke_width: 1.0,
+                },
+                label: None,
+                data: None,
+                interactive: true,
+            }],
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::AddOverlays { overlays } => {
+                assert_eq!(overlays.len(), 1);
+                assert_eq!(overlays[0].id, "batch-1");
+            }
+            other => panic!("expected AddOverlays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_remove_overlay_round_trip() {
+        let cmd = ViewerCommand::RemoveOverlay {
+            id: "annot-1".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::RemoveOverlay { id } => assert_eq!(id, "annot-1"),
+            other => panic!("expected RemoveOverlay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_clear_overlays_with_group_round_trip() {
+        let cmd = ViewerCommand::ClearOverlays {
+            group: Some("highlights".into()),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::ClearOverlays { group } => {
+                assert_eq!(group.as_deref(), Some("highlights"));
+            }
+            other => panic!("expected ClearOverlays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_clear_overlays_all_round_trip() {
+        let cmd = ViewerCommand::ClearOverlays { group: None };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::ClearOverlays { group } => assert_eq!(group, None),
+            other => panic!("expected ClearOverlays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_navigate_to_round_trip() {
+        let cmd = ViewerCommand::NavigateTo {
+            region: Region {
+                x: 0.25,
+                y: 0.25,
+                w: 0.5,
+                h: 0.5,
+            },
+            zoom: Some(2.0),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::NavigateTo { region, zoom } => {
+                assert_eq!(region.x, 0.25);
+                assert_eq!(zoom, Some(2.0));
+            }
+            other => panic!("expected NavigateTo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_highlight_region_round_trip() {
+        let cmd = ViewerCommand::HighlightRegion {
+            region: Region {
+                x: 0.0,
+                y: 0.0,
+                w: 0.1,
+                h: 0.1,
+            },
+            color: "rgba(255,255,0,0.5)".into(),
+            duration_ms: Some(2000),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::HighlightRegion {
+                region,
+                color,
+                duration_ms,
+            } => {
+                assert_eq!(region.w, 0.1);
+                assert_eq!(color, "rgba(255,255,0,0.5)");
+                assert_eq!(duration_ms, Some(2000));
+            }
+            other => panic!("expected HighlightRegion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_theme_round_trip() {
+        let cmd = ViewerCommand::SetTheme {
+            theme: "dark".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetTheme { theme } => assert_eq!(theme, "dark"),
+            other => panic!("expected SetTheme, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_close_round_trip() {
+        let cmd = ViewerCommand::Close;
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "Close");
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, ViewerCommand::Close));
+    }
+
+    // --- ViewerEvent ---
+
+    #[test]
+    fn event_ready_has_type_tag() {
+        let event = ViewerEvent::Ready;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "Ready",
+            "ViewerEvent::Ready must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_ready_round_trip() {
+        let event = ViewerEvent::Ready;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, ViewerEvent::Ready));
+    }
+
+    #[test]
+    fn event_image_loaded_round_trip() {
+        let event = ViewerEvent::ImageLoaded {
+            width: 4096,
+            height: 3072,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ImageLoaded { width, height } => {
+                assert_eq!(width, 4096);
+                assert_eq!(height, 3072);
+            }
+            other => panic!("expected ImageLoaded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_overlay_clicked_round_trip() {
+        let event = ViewerEvent::OverlayClicked {
+            id: "annot-5".into(),
+            data: Some(serde_json::json!({"page": 3})),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::OverlayClicked { id, data } => {
+                assert_eq!(id, "annot-5");
+                assert_eq!(data.unwrap()["page"], 3);
+            }
+            other => panic!("expected OverlayClicked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_region_selected_round_trip() {
+        let event = ViewerEvent::RegionSelected {
+            region: Region {
+                x: 0.1,
+                y: 0.2,
+                w: 0.3,
+                h: 0.4,
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::RegionSelected { region } => {
+                assert_eq!(region.x, 0.1);
+                assert_eq!(region.h, 0.4);
+            }
+            other => panic!("expected RegionSelected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_viewport_changed_round_trip() {
+        let event = ViewerEvent::ViewportChanged {
+            bounds: Region {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            zoom: 1.5,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ViewportChanged { bounds, zoom } => {
+                assert_eq!(bounds.w, 1.0);
+                assert_eq!(zoom, 1.5);
+            }
+            other => panic!("expected ViewportChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_error_round_trip() {
+        let event = ViewerEvent::Error {
+            message: "unknown command".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::Error { message } => assert_eq!(message, "unknown command"),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    // --- VitrineTypesError ---
+
+    #[test]
+    fn vitrine_types_error_from_serde_json() {
+        let bad_json = "not valid json";
+        let err = serde_json::from_str::<ViewerEvent>(bad_json).unwrap_err();
+        let typed_err = VitrineTypesError::from(err);
+        let msg = typed_err.to_string();
+        assert!(
+            msg.contains("JSON serialization error"),
+            "error message should contain context: {msg}"
+        );
+    }
+
+    // --- Cross-type: ViewerCommand with nested ImageSource type tag ---
+
+    #[test]
+    fn command_load_image_preserves_nested_source_type_tag() {
+        let cmd = ViewerCommand::LoadImage {
+            source: ImageSource::LocalDirect {
+                file_path: PathBuf::from("/tmp/photo.png"),
+            },
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "LoadImage");
+        assert_eq!(parsed["source"]["type"], "LocalDirect");
+    }
+
+    // --- Deserialization from hand-crafted JSON (simulates JS → Rust) ---
+
+    #[test]
+    fn event_deserialized_from_handcrafted_json() {
+        let json = r#"{"type": "OverlayClicked", "id": "box-1", "data": null}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::OverlayClicked { id, data } => {
+                assert_eq!(id, "box-1");
+                assert_eq!(data, None);
+            }
+            other => panic!("expected OverlayClicked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_deserialized_from_handcrafted_json() {
+        let json = r#"{"type": "Close"}"#;
+        let cmd: ViewerCommand = serde_json::from_str(json).unwrap();
+        assert!(matches!(cmd, ViewerCommand::Close));
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_region() -> impl Strategy<Value = Region> {
+        (0.0..=1.0_f64, 0.0..=1.0_f64, 0.0..=1.0_f64, 0.0..=1.0_f64)
+            .prop_map(|(x, y, w, h)| Region { x, y, w, h })
+    }
+
+    proptest! {
+        #[test]
+        fn region_round_trip_idempotent(region in arb_region()) {
+            let json1 = serde_json::to_string(&region).unwrap();
+            let back1: Region = serde_json::from_str(&json1).unwrap();
+            let json2 = serde_json::to_string(&back1).unwrap();
+            let back2: Region = serde_json::from_str(&json2).unwrap();
+            // JSON float serialization may lose 1 ULP on the first trip.
+            // The IPC contract requires idempotence from the second trip
+            // onward: once a value crosses the wire, re-sending it produces
+            // identical bytes.
+            prop_assert_eq!(json2, serde_json::to_string(&back2).unwrap());
+            prop_assert_eq!(back1, back2);
+        }
+
+        #[test]
+        fn overlay_round_trip_with_arbitrary_data(
+            key in "[a-z]{1,8}",
+            int_val in any::<i64>(),
+        ) {
+            let data = serde_json::json!({ key: int_val });
+            let overlay = Overlay {
+                id: "prop-test".into(),
+                group: None,
+                geometry: OverlayGeometry::Rect {
+                    region: Region { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
+                },
+                style: OverlayStyle {
+                    stroke_color: "#000".into(),
+                    fill_color: None,
+                    stroke_width: 1.0,
+                },
+                label: None,
+                data: Some(data.clone()),
+                interactive: false,
+            };
+            let json = serde_json::to_string(&overlay).unwrap();
+            let back: Overlay = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(back.data.unwrap(), data);
+        }
+
+        #[test]
+        fn viewer_id_round_trip_arbitrary(id in any::<u64>()) {
+            let vid = ViewerId(id);
+            let json = serde_json::to_string(&vid).unwrap();
+            let back: ViewerId = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(vid, back);
+        }
+    }
 }
