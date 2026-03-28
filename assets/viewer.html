@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vitrine Viewer</title>
+    <link rel="stylesheet" href="/assets/viewer.css">
+</head>
+<body>
+    <div id="viewer"></div>
+    <div id="status">Waiting for connection...</div>
+    <script src="/assets/openseadragon/openseadragon.min.js"></script>
+    <script src="/assets/bridge.js"></script>
+    <script>
+        var viewer = OpenSeadragon({
+            id: "viewer",
+            prefixUrl: "/assets/openseadragon/images/",
+            showNavigationControl: true,
+            crossOriginPolicy: "Anonymous"
+        });
+    </script>
+</body>
+</html>
