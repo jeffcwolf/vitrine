@@ -1,0 +1,17 @@
+# Production quality thresholds — the definition of done.
+# During early development, scripts/validate.sh uses graduated
+# thresholds based on codebase size. These are the targets.
+
+[quality]
+min_doc_coverage = 80
+max_cyclomatic = 20
+max_cognitive = 30
+max_fn_lines_warn = 100
+max_fn_lines_fail = 200
+
+[testing]
+min_test_ratio = 2.0
+require_integration_tests = true
+
+[safety]
+max_unsafe_blocks = 0
