@@ -28,6 +28,38 @@ window._overlayCanvas = null;
 window._overlayCtx = null;
 
 // ---------------------------------------------------------------------------
+// Drawing mode state
+// ---------------------------------------------------------------------------
+
+/** @type {boolean} Whether drawing mode is active (user can draw persistent overlays). */
+var _drawingMode = false;
+
+/** @type {Object|null} OverlayStyle applied to user-drawn overlays. */
+var _drawingStyle = null;
+
+/** @type {string|null} Group name assigned to user-drawn overlays. */
+var _drawingGroup = null;
+
+/** @type {number} Counter for generating unique ids for user-drawn overlays. */
+var _drawingCounter = 0;
+
+/** @type {boolean} Whether a drawing gesture is currently in progress. */
+var _isDrawing = false;
+
+/** @type {{x: number, y: number}|null} Start point of drawing gesture in canvas pixels. */
+var _drawStart = null;
+
+/** @type {{x: number, y: number}|null} Current point of drawing gesture in canvas pixels. */
+var _drawCurrent = null;
+
+// ---------------------------------------------------------------------------
+// Selected overlay state (for Delete key deletion)
+// ---------------------------------------------------------------------------
+
+/** @type {string|null} The id of the last-clicked overlay (for keyboard deletion). */
+var _selectedOverlayId = null;
+
+// ---------------------------------------------------------------------------
 // Region selection state
 // ---------------------------------------------------------------------------
 
@@ -273,6 +305,11 @@ function redrawOverlays() {
     if (_regionSelecting && _regionStart && _regionCurrent) {
         drawSelectionRubberBand(ctx);
     }
+
+    // Draw in-progress drawing preview.
+    if (_isDrawing && _drawStart && _drawCurrent) {
+        drawDrawingPreview(ctx);
+    }
 }
 
 /**
@@ -419,20 +456,21 @@ function drawSelectionRubberBand(ctx) {
 // ---------------------------------------------------------------------------
 
 /**
- * Hit-test a canvas pixel point against all interactive overlays.
- * Returns the first interactive overlay that contains the point, or null.
+ * Hit-test a canvas pixel point against overlays.
+ * Returns the first matching overlay that contains the point, or null.
  * @param {number} cx - Canvas pixel x
  * @param {number} cy - Canvas pixel y
+ * @param {boolean} interactiveOnly - If true, skip non-interactive overlays.
  * @returns {Object|null}
  */
-function hitTestOverlays(cx, cy) {
+function hitTestOverlays(cx, cy, interactiveOnly) {
     var norm = canvasPixelToNormalized(cx, cy);
     var hitTolerance = 5; // pixels of tolerance for thin strokes
 
     // Iterate in reverse so topmost (last-drawn) overlays are tested first.
     for (var i = window._overlays.length - 1; i >= 0; i--) {
         var overlay = window._overlays[i];
-        if (!overlay.interactive) continue;
+        if (interactiveOnly && !overlay.interactive) continue;
 
         if (hitTestGeometry(overlay.geometry, norm, cx, cy, hitTolerance)) {
             return overlay;
@@ -518,34 +556,48 @@ function pointInPolygon(px, py, polygon) {
 // ---------------------------------------------------------------------------
 
 /**
- * Set up OSD MouseTracker for overlay click detection and region selection.
+ * Set up OSD MouseTracker for overlay click detection, region selection,
+ * and drawing mode gestures.
  */
 function setupInteractionHandlers() {
     var viewer = window.vitrineViewer;
     if (!viewer) return;
 
-    // Click handler: detect clicks on interactive overlays.
     new OpenSeadragon.MouseTracker({
         element: viewer.canvas,
         clickHandler: function (event) {
             var pos = event.position;
-            var hit = hitTestOverlays(pos.x, pos.y);
+            var hit = hitTestOverlays(pos.x, pos.y, true);
             if (hit) {
+                _selectedOverlayId = hit.id;
                 sendEvent({
                     type: "OverlayClicked",
                     id: hit.id,
                     data: hit.data || null
                 });
-                // Don't prevent default — let OSD handle click for panning too.
+            } else {
+                _selectedOverlayId = null;
             }
         },
         pressHandler: function (event) {
-            // Shift+drag starts region selection.
-            if (event.originalEvent && event.originalEvent.shiftKey) {
+            var isShift = event.originalEvent && event.originalEvent.shiftKey;
+
+            // Shift+drag always starts region selection (even in drawing mode).
+            if (isShift) {
                 _regionSelecting = true;
                 _regionStart = { x: event.position.x, y: event.position.y };
                 _regionCurrent = { x: event.position.x, y: event.position.y };
-                // Temporarily enable pointer events on canvas for visual feedback.
+                if (window._overlayCanvas) {
+                    window._overlayCanvas.style.pointerEvents = "auto";
+                }
+                return;
+            }
+
+            // Non-shift press in drawing mode starts a drawing gesture.
+            if (_drawingMode) {
+                _isDrawing = true;
+                _drawStart = { x: event.position.x, y: event.position.y };
+                _drawCurrent = { x: event.position.x, y: event.position.y };
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "auto";
                 }
@@ -555,13 +607,16 @@ function setupInteractionHandlers() {
             if (_regionSelecting && _regionStart) {
                 _regionCurrent = { x: event.position.x, y: event.position.y };
                 redrawOverlays();
+            } else if (_isDrawing && _drawStart) {
+                _drawCurrent = { x: event.position.x, y: event.position.y };
+                redrawOverlays();
             }
         },
         releaseHandler: function (event) {
+            // Region selection release.
             if (_regionSelecting && _regionStart) {
                 var endPos = { x: event.position.x, y: event.position.y };
 
-                // Convert start and end to normalized coordinates.
                 var startNorm = canvasPixelToNormalized(_regionStart.x, _regionStart.y);
                 var endNorm = canvasPixelToNormalized(endPos.x, endPos.y);
 
@@ -573,7 +628,6 @@ function setupInteractionHandlers() {
                 var selW = maxX - minX;
                 var selH = maxY - minY;
 
-                // Only emit if the selection has meaningful area.
                 if (selW > 0.001 && selH > 0.001) {
                     sendEvent({
                         type: "RegionSelected",
@@ -593,9 +647,46 @@ function setupInteractionHandlers() {
                     window._overlayCanvas.style.pointerEvents = "none";
                 }
                 redrawOverlays();
+                return;
+            }
+
+            // Drawing mode release.
+            if (_isDrawing && _drawStart) {
+                var drawEnd = { x: event.position.x, y: event.position.y };
+                finishDrawing(drawEnd);
+                if (window._overlayCanvas) {
+                    window._overlayCanvas.style.pointerEvents = "none";
+                }
             }
         }
     });
+
+    // Keyboard handler for Delete/Backspace to remove selected overlay.
+    document.addEventListener("keydown", function (event) {
+        if ((event.key === "Delete" || event.key === "Backspace") && _selectedOverlayId) {
+            event.preventDefault();
+            var idToDelete = _selectedOverlayId;
+            _selectedOverlayId = null;
+            deleteOverlayById(idToDelete);
+        }
+    });
+
+    // Right-click handler for overlay deletion.
+    var container = document.getElementById("viewer");
+    if (container) {
+        container.addEventListener("contextmenu", function (event) {
+            var rect = container.getBoundingClientRect();
+            var cx = event.clientX - rect.left;
+            var cy = event.clientY - rect.top;
+
+            var hitOverlay = hitTestOverlays(cx, cy, false);
+            if (hitOverlay) {
+                event.preventDefault();
+                deleteOverlayById(hitOverlay.id);
+            }
+            // If no overlay hit, allow the normal browser context menu.
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -677,6 +768,10 @@ function handleCommand(commandJson) {
 
             case "HighlightRegion":
                 highlightRegion(commandJson);
+                break;
+
+            case "SetDrawingMode":
+                setDrawingMode(commandJson);
                 break;
 
             default: {
@@ -867,6 +962,142 @@ function highlightRegion(command) {
         }
         redrawOverlays();
     }, stepMs);
+}
+
+// ---------------------------------------------------------------------------
+// Drawing mode
+// ---------------------------------------------------------------------------
+
+/**
+ * Enable or disable drawing mode.
+ * @param {Object} command - {enabled, style, group}
+ */
+function setDrawingMode(command) {
+    _drawingMode = command.enabled;
+    _drawingStyle = command.style || { stroke_color: "#ff0000", stroke_width: 2 };
+    _drawingGroup = command.group || null;
+
+    var container = document.getElementById("viewer");
+    if (container) {
+        container.style.cursor = _drawingMode ? "crosshair" : "default";
+    }
+
+    // Cancel any in-progress drawing if mode is turned off.
+    if (!_drawingMode) {
+        _isDrawing = false;
+        _drawStart = null;
+        _drawCurrent = null;
+        redrawOverlays();
+    }
+}
+
+/**
+ * Draw the in-progress drawing preview rectangle.
+ * Uses the current drawing style so the user sees what the final overlay
+ * will look like.
+ * @param {CanvasRenderingContext2D} ctx
+ */
+function drawDrawingPreview(ctx) {
+    var sx = Math.min(_drawStart.x, _drawCurrent.x);
+    var sy = Math.min(_drawStart.y, _drawCurrent.y);
+    var sw = Math.abs(_drawCurrent.x - _drawStart.x);
+    var sh = Math.abs(_drawCurrent.y - _drawStart.y);
+
+    ctx.save();
+    ctx.strokeStyle = _drawingStyle.stroke_color || "#ff0000";
+    ctx.lineWidth = _drawingStyle.stroke_width || 2;
+    if (_drawingStyle.fill_color) {
+        ctx.fillStyle = _drawingStyle.fill_color;
+        ctx.fillRect(sx, sy, sw, sh);
+    }
+    ctx.strokeRect(sx, sy, sw, sh);
+    ctx.restore();
+}
+
+/**
+ * Complete a drawing gesture: create the overlay and send the event.
+ * @param {{x: number, y: number}} endPos - Canvas pixel end point.
+ */
+function finishDrawing(endPos) {
+    var startNorm = canvasPixelToNormalized(_drawStart.x, _drawStart.y);
+    var endNorm = canvasPixelToNormalized(endPos.x, endPos.y);
+
+    var minX = Math.min(startNorm.x, endNorm.x);
+    var minY = Math.min(startNorm.y, endNorm.y);
+    var maxX = Math.max(startNorm.x, endNorm.x);
+    var maxY = Math.max(startNorm.y, endNorm.y);
+
+    // Discard rectangles smaller than 5px in either dimension (accidental click).
+    var pixelW = Math.abs(endPos.x - _drawStart.x);
+    var pixelH = Math.abs(endPos.y - _drawStart.y);
+    if (pixelW < 5 || pixelH < 5) {
+        _isDrawing = false;
+        _drawStart = null;
+        _drawCurrent = null;
+        redrawOverlays();
+        return;
+    }
+
+    var overlayId = "user-drawn-" + (++_drawingCounter);
+    var overlay = {
+        id: overlayId,
+        group: _drawingGroup,
+        geometry: {
+            type: "Rect",
+            region: {
+                x: minX,
+                y: minY,
+                w: maxX - minX,
+                h: maxY - minY
+            }
+        },
+        style: {
+            stroke_color: _drawingStyle.stroke_color || "#ff0000",
+            fill_color: _drawingStyle.fill_color || null,
+            stroke_width: _drawingStyle.stroke_width || 2
+        },
+        label: null,
+        data: null,
+        interactive: true
+    };
+
+    window._overlays.push(overlay);
+
+    _isDrawing = false;
+    _drawStart = null;
+    _drawCurrent = null;
+    redrawOverlays();
+
+    sendEvent({
+        type: "OverlayCreated",
+        id: overlayId,
+        geometry: overlay.geometry
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Overlay deletion
+// ---------------------------------------------------------------------------
+
+/**
+ * Delete an overlay by id and send the OverlayDeleted event.
+ * @param {string} id - The overlay id to delete.
+ * @returns {boolean} Whether an overlay was found and deleted.
+ */
+function deleteOverlayById(id) {
+    var index = -1;
+    for (var i = 0; i < window._overlays.length; i++) {
+        if (window._overlays[i].id === id) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0) return false;
+
+    window._overlays.splice(index, 1);
+    redrawOverlays();
+    sendEvent({ type: "OverlayDeleted", id: id });
+    return true;
 }
 
 // ---------------------------------------------------------------------------

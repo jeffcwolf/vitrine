@@ -625,3 +625,155 @@ the `start()` function.
 **Changes:** Removed unused `use objc::runtime::Object` import (was not needed
 since `msg_send!` macro brings it into scope implicitly). Removed unused
 `use cocoa::appkit::NSView` import (contentView() is on NSWindow trait).
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 6
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `crates/vitrine-types/src/lib.rs` (new variants), `assets/bridge.js`
+(drawing mode, overlay deletion, interaction handlers).
+
+**Red Flag checklist (all 13):**
+
+1. **Shallow Module:** No. `SetDrawingMode`, `OverlayCreated`, `OverlayDeleted`
+   are enum variants on existing deep enums — they don't create new modules.
+   bridge.js remains a deep module: the drawing state machine (7 state vars,
+   gesture handling, minimum-size filtering, id generation, overlay creation)
+   is hidden behind `handleCommand("SetDrawingMode")` and `sendEvent("OverlayCreated")`.
+
+2. **Information Leakage:** No. Drawing state (`_drawingMode`, `_isDrawing`, etc.)
+   is module-internal to bridge.js. The Rust side knows only about
+   `SetDrawingMode` commands and `OverlayCreated`/`OverlayDeleted` events.
+   Canvas pixel coordinates never cross the IPC boundary.
+
+3. **Temporal Decomposition:** No. Drawing gesture stages (press → drag → release)
+   share state through module-level variables, managed within a single
+   MouseTracker setup. Not split into separate modules.
+
+4. **Overexposure:** No. `deleteOverlayById`, `setDrawingMode`, `finishDrawing`,
+   `drawDrawingPreview` are all module-internal functions in bridge.js.
+   In Rust, the new variants are on existing `pub` enums that are used by
+   both `vitrine-window` and consuming apps.
+
+5. **Pass-Through Methods:** No. Every new function adds logic beyond forwarding.
+
+6. **Repetition:** FOUND AND FIXED. The right-click `contextmenu` handler originally
+   duplicated the hit-test loop from `hitTestOverlays` without the `interactive`
+   filter. Refactored `hitTestOverlays` to accept an `interactiveOnly` parameter.
+   Click handler passes `true` (only interactive); right-click passes `false` (all).
+
+7. **Special-General Mixture:** No. `hitTestOverlays` is general-purpose with the
+   `interactiveOnly` parameter. Drawing mode functions are specific to drawing
+   but don't contaminate general overlay logic.
+
+8. **Conjoined Methods:** No. `setDrawingMode` is self-contained. Drawing gestures
+   are managed by the MouseTracker callbacks — no required call sequence for callers.
+
+9. **Comment Repeats Code:** Checked all new comments. No restating comments found.
+   Comments explain why (e.g., "Cancel any in-progress drawing if mode is turned off",
+   "Discard rectangles smaller than 5px in either dimension (accidental click)").
+
+10. **Implementation Documentation Contaminates Interface:** No. Doc comments on
+    Rust types describe contracts ("When enabled, the user can draw rectangles..."),
+    not implementation mechanics.
+
+11. **Vague Name:** No banned words in new names. See Pass 2.
+
+12. **Hard to Describe:** All new functions describable without "and":
+    - `setDrawingMode`: configure drawing mode state and cursor
+    - `finishDrawing`: create an overlay from the completed drawing gesture
+    - `drawDrawingPreview`: render the in-progress rectangle during drag
+    - `deleteOverlayById`: remove an overlay and send the deletion event
+
+13. **Nonobvious Code:** The shift-key priority in `pressHandler` could be
+    non-obvious — added clear comment structure with early return. The
+    `interactiveOnly` parameter on `hitTestOverlays` is a boolean, but
+    it has only two call sites and both are immediately adjacent to a
+    comment explaining the intent.
+
+**Design Process Checklist:**
+- [x] Can state in one sentence what complexity each new function hides.
+- [x] Every pub item (Rust variants) has at least two callers (vitrine-window + consuming apps).
+- [x] No public function leaks internal types.
+- [x] Every function does one thing.
+- [x] No repeated logic (fixed: hitTestOverlays refactored).
+- [x] No temporal decomposition.
+- [x] No pass-through methods.
+- [x] No conjoined methods.
+
+**Changes:**
+- Refactored `hitTestOverlays` to accept `interactiveOnly` parameter, eliminating
+  duplicated hit-test loop in the right-click contextmenu handler.
+
+## Pass 2 — ARC names (surface)
+
+**Names reviewed (new in Session 6):**
+
+Rust types:
+- `SetDrawingMode` — clear command name, follows Set* pattern. Pass.
+- `enabled` — boolean field, reads as true/false assertion. Pass.
+- `OverlayCreated` — past-tense event name, matches existing pattern (OverlayClicked). Pass.
+- `OverlayDeleted` — past-tense event name, parallel to OverlayCreated. Pass.
+
+JavaScript variables:
+- `_drawingMode` — boolean, `is_` prefix not idiomatic in JS var context. Name is
+  unambiguous: "is drawing mode active?" Pass.
+- `_drawingStyle` — the style for drawing. Pass.
+- `_drawingGroup` — the group for drawn overlays. Pass.
+- `_drawingCounter` — counter for generating ids. Pass.
+- `_isDrawing` — boolean with `is_` prefix. Pass.
+- `_drawStart`, `_drawCurrent` — canvas pixel points for drawing gesture. Parallel
+  to existing `_regionStart`, `_regionCurrent`. Pass.
+- `_selectedOverlayId` — the id of the last-clicked overlay. Pass.
+- `interactiveOnly` — boolean parameter, reads as assertion. Pass.
+
+JavaScript functions:
+- `setDrawingMode` — set* pattern. Pass.
+- `drawDrawingPreview` — "draw" is the canvas action, "drawing preview" is what's drawn.
+  Could be confused with "draw a preview of a drawing" vs "draw the preview while
+  drawing". Considered `renderDrawingPreview` but `draw*` is the convention in this
+  file (drawRect, drawCircle, drawPolygon, drawHighlight, drawSelectionRubberBand).
+  Consistent. Pass.
+- `finishDrawing` — completes the drawing gesture. Pass.
+- `deleteOverlayById` — specific action + target + qualifier. Pass.
+
+**Banned words check:** No `get`, `process`, `handle` (as function names), `data`,
+`info`, `item`, `flag`, `check`, `manager`, `helper`, `utils` in new code.
+`handleCommand` is pre-existing and spec-mandated.
+
+**Changes:** None required. All names pass misunderstanding test.
+
+## Pass 3 — ARC expression (surface)
+
+**Comments:**
+- All new comments explain *why* or describe *what happens*, not what the code does.
+- "Cancel any in-progress drawing if mode is turned off" — explains why the cleanup.
+- "Discard rectangles smaller than 5px in either dimension (accidental click)" — explains the threshold.
+- "Shift+drag always starts region selection (even in drawing mode)" — clarifies precedence decision.
+- No restating comments found.
+
+**Guard clauses:**
+- `finishDrawing`: early return for too-small rectangles (< 5px). Guard clause at top. Pass.
+- `setDrawingMode`: `!_drawingMode` cleanup is a conditional block, not deeply nested. Pass.
+- `pressHandler`: shift check returns early before drawing mode check. Pass.
+- `releaseHandler`: region selection check returns early before drawing check. Pass.
+
+**Control flow:**
+- Maximum nesting in new code: 2 levels (within MouseTracker callbacks). Acceptable.
+- All boolean conditions positive. No double negatives.
+- `interactiveOnly && !overlay.interactive` — the negation is on the data field,
+  not a double-negative on the parameter. Reads correctly: "if filtering for
+  interactive only, skip non-interactive." Pass.
+
+**Functions:**
+- `setDrawingMode`: one thing (configure drawing state). 1 level of abstraction.
+- `drawDrawingPreview`: one thing (draw the preview rect). 1 level.
+- `finishDrawing`: one thing (complete a drawing gesture). Could be argued it does
+  two things (create overlay + send event), but these are atomically coupled —
+  the event must be sent when the overlay is created. Not a split point.
+- `deleteOverlayById`: one thing (delete + notify). Same atomic coupling as above.
+- No function has more than 4 parameters. `hitTestOverlays` went from 2 to 3 — acceptable.
+
+**Changes:** None required.
