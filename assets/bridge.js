@@ -456,20 +456,21 @@ function drawSelectionRubberBand(ctx) {
 // ---------------------------------------------------------------------------
 
 /**
- * Hit-test a canvas pixel point against all interactive overlays.
- * Returns the first interactive overlay that contains the point, or null.
+ * Hit-test a canvas pixel point against overlays.
+ * Returns the first matching overlay that contains the point, or null.
  * @param {number} cx - Canvas pixel x
  * @param {number} cy - Canvas pixel y
+ * @param {boolean} interactiveOnly - If true, skip non-interactive overlays.
  * @returns {Object|null}
  */
-function hitTestOverlays(cx, cy) {
+function hitTestOverlays(cx, cy, interactiveOnly) {
     var norm = canvasPixelToNormalized(cx, cy);
     var hitTolerance = 5; // pixels of tolerance for thin strokes
 
     // Iterate in reverse so topmost (last-drawn) overlays are tested first.
     for (var i = window._overlays.length - 1; i >= 0; i--) {
         var overlay = window._overlays[i];
-        if (!overlay.interactive) continue;
+        if (interactiveOnly && !overlay.interactive) continue;
 
         if (hitTestGeometry(overlay.geometry, norm, cx, cy, hitTolerance)) {
             return overlay;
@@ -566,7 +567,7 @@ function setupInteractionHandlers() {
         element: viewer.canvas,
         clickHandler: function (event) {
             var pos = event.position;
-            var hit = hitTestOverlays(pos.x, pos.y);
+            var hit = hitTestOverlays(pos.x, pos.y, true);
             if (hit) {
                 _selectedOverlayId = hit.id;
                 sendEvent({
@@ -678,17 +679,7 @@ function setupInteractionHandlers() {
             var cx = event.clientX - rect.left;
             var cy = event.clientY - rect.top;
 
-            // Hit-test against all overlays (not just interactive ones).
-            var norm = canvasPixelToNormalized(cx, cy);
-            var hitOverlay = null;
-            for (var i = window._overlays.length - 1; i >= 0; i--) {
-                var overlay = window._overlays[i];
-                if (hitTestGeometry(overlay.geometry, norm, cx, cy, 5)) {
-                    hitOverlay = overlay;
-                    break;
-                }
-            }
-
+            var hitOverlay = hitTestOverlays(cx, cy, false);
             if (hitOverlay) {
                 event.preventDefault();
                 deleteOverlayById(hitOverlay.id);

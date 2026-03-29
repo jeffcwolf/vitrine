@@ -27,3 +27,8 @@ DECISION  Delete key: tracks _selectedOverlayId via OverlayClicked, Delete/Backs
           _selectedOverlayId reset on click-miss and after deletion.
 DECISION  wry_test.rs: enable drawing mode after overlay demo clears (6s mark).
           OverlayCreated/OverlayDeleted events printed to console for manual verification.
+REFACTOR  Pass 1 (Ousterhout): Red Flag 6 (Repetition) found — right-click handler
+          duplicated hit-test loop. Refactored hitTestOverlays to accept interactiveOnly param.
+REFACTOR  Pass 2 (ARC names): all new names pass misunderstanding test. No banned words.
+REFACTOR  Pass 3 (ARC expression): guard clauses present, no restating comments,
+          max nesting 2 levels, no double negatives.
