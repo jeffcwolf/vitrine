@@ -25,3 +25,5 @@ DECISION  Right-click deletion: hit-tests all overlays (not just interactive one
           Changed to hit-test all for deletion — users should be able to delete any visible overlay.
 DECISION  Delete key: tracks _selectedOverlayId via OverlayClicked, Delete/Backspace removes it.
           _selectedOverlayId reset on click-miss and after deletion.
+DECISION  wry_test.rs: enable drawing mode after overlay demo clears (6s mark).
+          OverlayCreated/OverlayDeleted events printed to console for manual verification.

@@ -157,6 +157,12 @@ fn overlay_demo(handle: vitrine_window::ViewerHandle, filename: String) {
                         region.x, region.y, region.w, region.h
                     );
                 }
+                ViewerEvent::OverlayCreated { id, geometry } => {
+                    println!(">>> Overlay created: id={id}, geometry={geometry:?}");
+                }
+                ViewerEvent::OverlayDeleted { id } => {
+                    println!(">>> Overlay deleted: id={id}");
+                }
                 ViewerEvent::ViewportChanged { bounds, zoom } => {
                     println!(
                         "Viewport: x={:.3} y={:.3} w={:.3} h={:.3} zoom={:.2}",
@@ -209,14 +215,30 @@ fn overlay_demo(handle: vitrine_window::ViewerHandle, filename: String) {
                 navigated = true;
             }
 
-            // After 6 seconds total: clear all overlays.
+            // After 6 seconds total: clear all overlays and enable drawing mode.
             if navigated && !cleared && elapsed >= Duration::from_secs(6) {
                 println!("Clearing all overlays...");
                 handle
                     .send(ViewerCommand::ClearOverlays { group: None })
                     .expect("failed to send ClearOverlays");
+
+                println!("Enabling drawing mode...");
+                handle
+                    .send(ViewerCommand::SetDrawingMode {
+                        enabled: true,
+                        style: OverlayStyle {
+                            stroke_color: "#ff6600".to_string(),
+                            fill_color: Some("rgba(255, 102, 0, 0.15)".to_string()),
+                            stroke_width: 2.0,
+                        },
+                        group: Some("user-drawn".to_string()),
+                    })
+                    .expect("failed to send SetDrawingMode");
+
                 cleared = true;
-                println!("Demo complete. Try shift+drag to select a region, or close the window.");
+                println!("Drawing mode ON. Draw rectangles on the image.");
+                println!("Right-click an overlay to delete it. Press Delete to remove the last-clicked overlay.");
+                println!("Shift+drag still does region selection.");
             }
         }
 
