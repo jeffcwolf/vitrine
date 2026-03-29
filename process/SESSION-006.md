@@ -32,3 +32,10 @@ REFACTOR  Pass 1 (Ousterhout): Red Flag 6 (Repetition) found — right-click han
 REFACTOR  Pass 2 (ARC names): all new names pass misunderstanding test. No banned words.
 REFACTOR  Pass 3 (ARC expression): guard clauses present, no restating comments,
           max nesting 2 levels, no double negatives.
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  cargo test -p vitrine-types -p vitrine-server — PASS (66 tests: 54 types + 12 server)
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc -p vitrine-types -p vitrine-server — PASS
+GATE  livery/bin/refactor-check — PASS
+GATE  livery/bin/commit-check — WARN (5 pre-session commits lack format, all 5 session commits pass)
+GATE  scripts/validate.sh — BLOCKED (webkit2gtk not available in CI, known from Sessions 3–5b)

@@ -755,3 +755,118 @@ neither can be mutation-tested without a macOS display server.
 - Linux native window creation — Session 13
 - Evaluate whether `NSWindow.close` in Drop is sufficient or whether
   `release` is also needed (depends on Cocoa retain count semantics)
+
+---
+
+## Session 6 — 2026-03-29
+
+**Scope:** Add drawing mode to the viewer where users draw rectangles that persist
+as overlays and send events back to Rust. Add overlay deletion from the viewer
+(right-click and Delete key). Enables bidirectional annotation: the Iced app sends
+overlays to the viewer AND the viewer sends user-drawn overlays back to the Iced app.
+
+**Entry state:** Sessions 1–5b complete. Full prototype works on macOS: viewer window
+opens, commands dispatched after Ready, events received. Overlays render correctly
+(rect, circle, polygon). Shift+drag sends RegionSelected (one-shot rubber band).
+No way to draw persistent overlays from the viewer, no way to delete overlays from
+the viewer UI. 57 tests passing (45 types + 12 server).
+
+**Exit state:** Drawing mode fully implemented. 66 tests passing (54 types + 12 server).
+vitrine-window and vitrine cannot compile in CI (no webkit2gtk) — user to verify on macOS.
+
+### Changes
+
+**vitrine-types (Part A):**
+- `SetDrawingMode { enabled, style, group }` variant on `ViewerCommand`
+- `OverlayCreated { id, geometry }` variant on `ViewerEvent`
+- `OverlayDeleted { id }` variant on `ViewerEvent`
+- 9 new round-trip serialization tests (54 total)
+
+**bridge.js (Parts B + C):**
+- Drawing mode state: `_drawingMode`, `_drawingStyle`, `_drawingGroup`,
+  `_drawingCounter`, `_isDrawing`, `_drawStart`, `_drawCurrent`
+- `SetDrawingMode` command handler: toggles mode, sets crosshair cursor,
+  cancels in-progress drawing when disabled
+- Drawing gestures in MouseTracker: non-shift press starts draw, drag
+  updates preview, release creates overlay and sends `OverlayCreated`
+- `drawDrawingPreview()`: renders rectangle with drawing style during drag
+- `finishDrawing()`: converts to normalized coords, filters < 5px, creates
+  overlay, pushes to `_overlays`, sends event
+- Right-click `contextmenu` handler: hit-tests all overlays, deletes on hit,
+  sends `OverlayDeleted`
+- Delete/Backspace key handler: removes `_selectedOverlayId`, sends
+  `OverlayDeleted`
+- `_selectedOverlayId` tracking via `OverlayClicked` events
+- `deleteOverlayById()` helper: removes overlay and sends event
+
+**wry_test.rs (Part D):**
+- Logs `OverlayCreated` and `OverlayDeleted` events
+- Enables drawing mode after demo overlay sequence clears
+- Prints usage instructions for drawing and deletion
+
+**ARCHITECTURE.md (Part E):**
+- Updated ViewerCommand stub with `SetDrawingMode`
+- Updated ViewerEvent stub: replaced `AnnotationCreated` with `OverlayCreated` + `OverlayDeleted`
+- Updated vitrine-window information hiding inventory with drawing mode state machine
+
+### Decisions
+
+1. **Shift+drag precedence:** Shift+drag always starts region selection, even when
+   drawing mode is active. Drawing gestures only activate on non-shift press. This
+   preserves existing behavior and gives users two distinct tools.
+
+2. **Right-click deletes all overlays, not just interactive:** The contextmenu handler
+   hit-tests all overlays (passing `interactiveOnly=false`). User-drawn overlays are
+   always interactive, but programmatic overlays may not be. Deletion should work on
+   any visible overlay the user can see and right-click.
+
+3. **5px minimum size filter:** Drawing gestures smaller than 5 pixels in either
+   dimension are discarded as accidental clicks. This matches common annotation tool
+   behavior and prevents tiny invisible overlays.
+
+4. **`hitTestOverlays` refactored with `interactiveOnly` parameter:** Pass 1 of the
+   Ousterhout refactor found Red Flag 6 (Repetition) — the right-click handler
+   duplicated the hit-test loop. Extracted the boolean parameter to eliminate duplication.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — 3 new enum variants + 9 tests
+- `assets/bridge.js` — drawing mode, overlay deletion, refactored hit testing
+- `crates/vitrine-window/examples/wry_test.rs` — drawing mode demo sequence
+- `ARCHITECTURE.md` — updated ViewerCommand/ViewerEvent stubs, information hiding
+- `REFACTOR-EVIDENCE.md` — Session 6 three-pass evidence
+- `process/SESSION-006.md` — process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without webkit2gtk in CI.
+User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are enum variants with serde derives
+(no complex logic to mutate). JavaScript drawing mode logic cannot be mutation-tested.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs` (new variants),
+  `assets/bridge.js` (all new code)
+- All 13 Red Flags checked. Red Flag 6 (Repetition) found and fixed.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: SetDrawingMode, enabled, OverlayCreated, OverlayDeleted,
+  _drawingMode, _drawingStyle, _drawingGroup, _drawingCounter, _isDrawing,
+  _drawStart, _drawCurrent, _selectedOverlayId, interactiveOnly,
+  setDrawingMode, drawDrawingPreview, finishDrawing, deleteOverlayById
+- All pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run `wry_test.rs`, draw rectangles, see them persist,
+  see events in terminal, right-click to delete, see deletion events, verify
+  shift+drag still does region selection
+- Prism baseline delta — user to run locally
+- Circle/polygon drawing — out of scope (SPEC §4.9: v1 is rectangle only)
+- Overlay resizing/moving in viewer — out of scope (Quire handles in its own canvas)
+- Undo/redo for drawing — out of scope

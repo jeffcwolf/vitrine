@@ -237,7 +237,9 @@ fn overlay_demo(handle: vitrine_window::ViewerHandle, filename: String) {
 
                 cleared = true;
                 println!("Drawing mode ON. Draw rectangles on the image.");
-                println!("Right-click an overlay to delete it. Press Delete to remove the last-clicked overlay.");
+                println!(
+                    "Right-click an overlay to delete it. Press Delete to remove the last-clicked overlay."
+                );
                 println!("Shift+drag still does region selection.");
             }
         }
