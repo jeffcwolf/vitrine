@@ -191,6 +191,18 @@ pub enum ViewerCommand {
         /// Optional page to display initially (1-based).
         initial_page: Option<u32>,
     },
+    /// Navigate to a specific page in a PDF (interactive mode only).
+    PdfGotoPage {
+        /// Page number (0-indexed).
+        page: u32,
+    },
+    /// Search for text within a PDF (interactive mode only).
+    PdfSearch {
+        /// The search query string.
+        query: String,
+        /// Whether to highlight all matches or just the current one.
+        highlight_all: bool,
+    },
     /// Add a single overlay to the viewer.
     AddOverlay(Overlay),
     /// Add multiple overlays to the viewer in one command.
@@ -293,6 +305,27 @@ pub enum ViewerEvent {
     OverlayDeleted {
         /// The id of the deleted overlay.
         id: String,
+    },
+    /// A PDF document finished loading in interactive mode.
+    PdfLoaded {
+        /// Total number of pages in the document.
+        page_count: u32,
+        /// Whether the PDF contains extractable text (heuristic check on first page).
+        has_text: bool,
+    },
+    /// The user navigated to a different page in a PDF.
+    PdfPageChanged {
+        /// Current page number (0-indexed).
+        page: u32,
+        /// Total number of pages.
+        total_pages: u32,
+    },
+    /// The user selected text in a PDF (interactive mode only).
+    PdfTextSelected {
+        /// The selected text content.
+        text: String,
+        /// The page number where the selection occurred (0-indexed).
+        page: u32,
     },
     /// A non-recoverable error occurred in the viewer.
     Error {
@@ -655,6 +688,64 @@ mod tests {
             }
             other => panic!("expected LoadPdf, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn command_pdf_goto_page_round_trip() {
+        let cmd = ViewerCommand::PdfGotoPage { page: 5 };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::PdfGotoPage { page } => {
+                assert_eq!(page, 5);
+            }
+            other => panic!("expected PdfGotoPage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_pdf_goto_page_has_type_tag() {
+        let cmd = ViewerCommand::PdfGotoPage { page: 0 };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PdfGotoPage",
+            "PdfGotoPage must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_pdf_search_round_trip() {
+        let cmd = ViewerCommand::PdfSearch {
+            query: "manuscript".into(),
+            highlight_all: true,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::PdfSearch {
+                query,
+                highlight_all,
+            } => {
+                assert_eq!(query, "manuscript");
+                assert!(highlight_all);
+            }
+            other => panic!("expected PdfSearch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_pdf_search_has_type_tag() {
+        let cmd = ViewerCommand::PdfSearch {
+            query: "test".into(),
+            highlight_all: false,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PdfSearch",
+            "PdfSearch must have type tag for JS dispatch"
+        );
     }
 
     #[test]
@@ -1181,6 +1272,150 @@ mod tests {
                 assert_eq!(id, "annot-99");
             }
             other => panic!("expected OverlayDeleted, got {other:?}"),
+        }
+    }
+
+    // --- PdfLoaded ---
+
+    #[test]
+    fn event_pdf_loaded_round_trip() {
+        let event = ViewerEvent::PdfLoaded {
+            page_count: 42,
+            has_text: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::PdfLoaded {
+                page_count,
+                has_text,
+            } => {
+                assert_eq!(page_count, 42);
+                assert!(has_text);
+            }
+            other => panic!("expected PdfLoaded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_pdf_loaded_has_type_tag() {
+        let event = ViewerEvent::PdfLoaded {
+            page_count: 1,
+            has_text: false,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PdfLoaded",
+            "PdfLoaded must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_pdf_loaded_from_handcrafted_json() {
+        let json = r#"{"type": "PdfLoaded", "page_count": 10, "has_text": false}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::PdfLoaded {
+                page_count,
+                has_text,
+            } => {
+                assert_eq!(page_count, 10);
+                assert!(!has_text);
+            }
+            other => panic!("expected PdfLoaded, got {other:?}"),
+        }
+    }
+
+    // --- PdfPageChanged ---
+
+    #[test]
+    fn event_pdf_page_changed_round_trip() {
+        let event = ViewerEvent::PdfPageChanged {
+            page: 3,
+            total_pages: 20,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::PdfPageChanged { page, total_pages } => {
+                assert_eq!(page, 3);
+                assert_eq!(total_pages, 20);
+            }
+            other => panic!("expected PdfPageChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_pdf_page_changed_has_type_tag() {
+        let event = ViewerEvent::PdfPageChanged {
+            page: 0,
+            total_pages: 5,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PdfPageChanged",
+            "PdfPageChanged must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_pdf_page_changed_from_handcrafted_json() {
+        let json = r#"{"type": "PdfPageChanged", "page": 7, "total_pages": 15}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::PdfPageChanged { page, total_pages } => {
+                assert_eq!(page, 7);
+                assert_eq!(total_pages, 15);
+            }
+            other => panic!("expected PdfPageChanged, got {other:?}"),
+        }
+    }
+
+    // --- PdfTextSelected ---
+
+    #[test]
+    fn event_pdf_text_selected_round_trip() {
+        let event = ViewerEvent::PdfTextSelected {
+            text: "selected paragraph".into(),
+            page: 2,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::PdfTextSelected { text, page } => {
+                assert_eq!(text, "selected paragraph");
+                assert_eq!(page, 2);
+            }
+            other => panic!("expected PdfTextSelected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_pdf_text_selected_has_type_tag() {
+        let event = ViewerEvent::PdfTextSelected {
+            text: "test".into(),
+            page: 0,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PdfTextSelected",
+            "PdfTextSelected must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_pdf_text_selected_from_handcrafted_json() {
+        let json = r#"{"type": "PdfTextSelected", "text": "hello world", "page": 4}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::PdfTextSelected { text, page } => {
+                assert_eq!(text, "hello world");
+                assert_eq!(page, 4);
+            }
+            other => panic!("expected PdfTextSelected, got {other:?}"),
         }
     }
 }
