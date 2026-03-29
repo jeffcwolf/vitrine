@@ -34,3 +34,14 @@ RED   assets_endpoint_serves_pdfjs_worker — expected: 200 with javascript cont
 GREEN raw_endpoint_serves_pdf_with_correct_content_type
 GREEN assets_endpoint_serves_pdfjs_core
 GREEN assets_endpoint_serves_pdfjs_worker
+REFACTOR  Pass 1 — Ousterhout: all 13 Red Flags checked, no issues
+REFACTOR  Pass 2 — ARC names: 16+ names reviewed, all pass misunderstanding test
+REFACTOR  Pass 3 — ARC expression: added cssLeft/cssTop explaining variables in renderTextLayer
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  cargo test -p vitrine-types -p vitrine-server — PASS (82 tests)
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc — PASS
+DEFER  scripts/validate.sh — requires webkit2gtk (user runs on macOS)
+DEFER  prism check — requires webkit2gtk (user runs on macOS)
+DEFER  highlight_all in PdfSearch — parameter accepted, not yet used
+DEFER  PDF rasterized mode — Session 8
