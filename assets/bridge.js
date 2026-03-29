@@ -15,6 +15,34 @@
 // - On page load, a Ready event is sent to signal the Rust host.
 
 // ---------------------------------------------------------------------------
+// Rendering mode
+// ---------------------------------------------------------------------------
+
+/** @type {string|null} Current rendering mode: "image", "pdf-interactive", or null. */
+var _currentMode = null;
+
+// ---------------------------------------------------------------------------
+// PDF.js configuration
+// ---------------------------------------------------------------------------
+
+if (typeof pdfjsLib !== "undefined") {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "/assets/pdfjs/pdf.worker.min.js";
+}
+
+// ---------------------------------------------------------------------------
+// PDF state
+// ---------------------------------------------------------------------------
+
+/** @type {Object|null} The loaded PDF.js document object. */
+var _pdfDoc = null;
+
+/** @type {number} Current page number (0-indexed). */
+var _pdfCurrentPage = 0;
+
+/** @type {number} Total page count in the loaded PDF. */
+var _pdfPageCount = 0;
+
+// ---------------------------------------------------------------------------
 // Overlay storage
 // ---------------------------------------------------------------------------
 
@@ -195,7 +223,7 @@ function canvasPixelToNormalized(cx, cy) {
  * Called once when the OSD viewer is first created.
  */
 function setupOverlayCanvas() {
-    var container = document.getElementById("viewer");
+    var container = document.getElementById("osd-container");
     if (!container) return;
 
     var canvas = document.createElement("canvas");
@@ -227,7 +255,7 @@ function setupOverlayCanvas() {
 function resizeOverlayCanvas() {
     var canvas = window._overlayCanvas;
     if (!canvas) return;
-    var container = document.getElementById("viewer");
+    var container = document.getElementById("osd-container");
     if (!container) return;
     var dpr = window.devicePixelRatio || 1;
     canvas.width = container.clientWidth * dpr;
@@ -286,7 +314,7 @@ function redrawOverlays() {
     var canvas = window._overlayCanvas;
     if (!ctx || !canvas) return;
 
-    var container = document.getElementById("viewer");
+    var container = document.getElementById("osd-container");
     if (!container) return;
 
     ctx.clearRect(0, 0, container.clientWidth, container.clientHeight);
@@ -672,7 +700,7 @@ function setupInteractionHandlers() {
     });
 
     // Right-click handler for overlay deletion.
-    var container = document.getElementById("viewer");
+    var container = document.getElementById("osd-container");
     if (container) {
         container.addEventListener("contextmenu", function (event) {
             var rect = container.getBoundingClientRect();
@@ -746,11 +774,31 @@ function handleCommand(commandJson) {
                 loadImage(commandJson);
                 break;
 
+            case "LoadPdf":
+                loadPdf(commandJson);
+                break;
+
+            case "PdfGotoPage":
+                pdfGotoPage(commandJson.page);
+                break;
+
+            case "PdfSearch":
+                pdfSearch(commandJson.query, commandJson.highlight_all);
+                break;
+
             case "AddOverlay":
+                if (_currentMode === "pdf-interactive") {
+                    console.warn("Overlays not supported in PDF interactive mode. Use rasterized mode.");
+                    break;
+                }
                 addOverlay(commandJson);
                 break;
 
             case "AddOverlays":
+                if (_currentMode === "pdf-interactive") {
+                    console.warn("Overlays not supported in PDF interactive mode. Use rasterized mode.");
+                    break;
+                }
                 addOverlays(commandJson);
                 break;
 
@@ -800,12 +848,15 @@ function loadImage(command) {
         return;
     }
 
+    // Switch from PDF mode to image mode if needed.
+    switchToImageMode();
+
     var statusEl = document.getElementById("status");
 
     // Create the OSD viewer if it does not exist (deferred creation).
     if (!window.vitrineViewer) {
         window.vitrineViewer = OpenSeadragon({
-            id: "viewer",
+            id: "osd-container",
             prefixUrl: "/assets/openseadragon/images/",
             showNavigationControl: true,
             crossOriginPolicy: "Anonymous"
@@ -814,6 +865,7 @@ function loadImage(command) {
         attachViewerEventListeners();
     }
 
+    _currentMode = "image";
     var viewer = window.vitrineViewer;
 
     switch (source.type) {
@@ -977,7 +1029,7 @@ function setDrawingMode(command) {
     _drawingStyle = command.style || { stroke_color: "#ff0000", stroke_width: 2 };
     _drawingGroup = command.group || null;
 
-    var container = document.getElementById("viewer");
+    var container = document.getElementById("osd-container");
     if (container) {
         container.style.cursor = _drawingMode ? "crosshair" : "default";
     }
@@ -1099,6 +1151,360 @@ function deleteOverlayById(id) {
     sendEvent({ type: "OverlayDeleted", id: id });
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Mode switching
+// ---------------------------------------------------------------------------
+
+/**
+ * Switch the viewer to image/OSD mode. Hides the PDF container and shows
+ * the OSD container. Cleans up PDF state if a PDF was loaded.
+ */
+function switchToImageMode() {
+    var osdContainer = document.getElementById("osd-container");
+    var pdfContainer = document.getElementById("pdf-container");
+    if (osdContainer) osdContainer.style.display = "";
+    if (pdfContainer) {
+        pdfContainer.style.display = "none";
+        pdfContainer.innerHTML = "";
+    }
+
+    // Clean up PDF state.
+    if (_pdfDoc) {
+        _pdfDoc.destroy();
+        _pdfDoc = null;
+    }
+    _pdfCurrentPage = 0;
+    _pdfPageCount = 0;
+}
+
+/**
+ * Switch the viewer to PDF interactive mode. Hides the OSD container and
+ * shows the PDF container.
+ */
+function switchToPdfMode() {
+    var osdContainer = document.getElementById("osd-container");
+    var pdfContainer = document.getElementById("pdf-container");
+    if (osdContainer) osdContainer.style.display = "none";
+    if (pdfContainer) pdfContainer.style.display = "";
+    _currentMode = "pdf-interactive";
+}
+
+// ---------------------------------------------------------------------------
+// PDF.js rendering (interactive mode)
+// ---------------------------------------------------------------------------
+
+/**
+ * Load a PDF document in interactive mode.
+ * @param {Object} command - The full LoadPdf command object.
+ */
+function loadPdf(command) {
+    if (typeof pdfjsLib === "undefined") {
+        sendEvent({ type: "Error", message: "PDF.js library not loaded" });
+        return;
+    }
+
+    var filePath = command.path;
+    if (!filePath) {
+        sendEvent({ type: "Error", message: "LoadPdf command missing path" });
+        return;
+    }
+
+    // Only interactive mode is supported in this session.
+    var mode = command.mode;
+    if (mode && mode.type === "Rasterized") {
+        sendEvent({ type: "Error", message: "Rasterized PDF mode not yet implemented" });
+        return;
+    }
+
+    switchToPdfMode();
+
+    var statusEl = document.getElementById("status");
+    if (statusEl) statusEl.textContent = "PDF: loading...";
+
+    // Extract filename from path (handle both / and \ separators).
+    var parts = filePath.split("/");
+    var filename = parts[parts.length - 1];
+    parts = filename.split("\\");
+    filename = parts[parts.length - 1];
+
+    var pdfUrl = "/raw/" + encodeURIComponent(filename);
+    var initialPage = (command.initial_page != null) ? command.initial_page : 0;
+
+    pdfjsLib.getDocument(pdfUrl).promise.then(function (doc) {
+        _pdfDoc = doc;
+        _pdfPageCount = doc.numPages;
+
+        // Check for text content on the first page (heuristic for has_text).
+        return doc.getPage(1).then(function (page) {
+            return page.getTextContent();
+        }).then(function (textContent) {
+            var hasText = textContent.items.length > 0;
+            sendEvent({
+                type: "PdfLoaded",
+                page_count: _pdfPageCount,
+                has_text: hasText
+            });
+
+            // Render the initial page.
+            renderPdfPage(initialPage);
+        });
+    }).catch(function (err) {
+        sendEvent({ type: "Error", message: "Failed to load PDF: " + err.message });
+    });
+}
+
+/**
+ * Render a single PDF page into the pdf-container.
+ * Clears the container and renders the requested page with a text layer
+ * for text selection.
+ * @param {number} pageNum - 0-indexed page number.
+ */
+function renderPdfPage(pageNum) {
+    if (!_pdfDoc) {
+        sendEvent({ type: "Error", message: "No PDF document loaded" });
+        return;
+    }
+
+    if (pageNum < 0 || pageNum >= _pdfPageCount) {
+        sendEvent({ type: "Error", message: "Page " + pageNum + " out of range (0-" + (_pdfPageCount - 1) + ")" });
+        return;
+    }
+
+    _pdfCurrentPage = pageNum;
+
+    var container = document.getElementById("pdf-container");
+    if (!container) return;
+
+    // Clear previous page rendering.
+    container.innerHTML = "";
+
+    // PDF.js uses 1-indexed pages.
+    _pdfDoc.getPage(pageNum + 1).then(function (page) {
+        var scale = (window.devicePixelRatio || 1) * 1.5;
+        var viewport = page.getViewport({ scale: scale });
+
+        // Create a wrapper for the page.
+        var pageWrapper = document.createElement("div");
+        pageWrapper.style.position = "relative";
+        pageWrapper.style.margin = "0 auto";
+        pageWrapper.style.width = (viewport.width / scale) + "px";
+        pageWrapper.style.height = (viewport.height / scale) + "px";
+
+        // Create the canvas for rendering.
+        var canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        canvas.style.width = (viewport.width / scale) + "px";
+        canvas.style.height = (viewport.height / scale) + "px";
+
+        pageWrapper.appendChild(canvas);
+
+        // Create the text layer div.
+        var textLayerDiv = document.createElement("div");
+        textLayerDiv.style.position = "absolute";
+        textLayerDiv.style.top = "0";
+        textLayerDiv.style.left = "0";
+        textLayerDiv.style.width = (viewport.width / scale) + "px";
+        textLayerDiv.style.height = (viewport.height / scale) + "px";
+        textLayerDiv.style.overflow = "hidden";
+        textLayerDiv.style.opacity = "0.25";
+        textLayerDiv.style.lineHeight = "1.0";
+        textLayerDiv.className = "pdf-text-layer";
+
+        pageWrapper.appendChild(textLayerDiv);
+        container.appendChild(pageWrapper);
+
+        var ctx = canvas.getContext("2d");
+        var renderTask = page.render({
+            canvasContext: ctx,
+            viewport: viewport
+        });
+
+        renderTask.promise.then(function () {
+            // Render the text layer for text selection.
+            return page.getTextContent();
+        }).then(function (textContent) {
+            // Build text layer spans for selection.
+            renderTextLayer(textContent, textLayerDiv, viewport, scale);
+
+            // Attach text selection listener to this text layer.
+            textLayerDiv.addEventListener("mouseup", function () {
+                detectTextSelection(pageNum);
+            });
+        }).catch(function (err) {
+            console.error("PDF page render error:", err);
+        });
+
+        // Send PdfPageChanged event.
+        sendEvent({
+            type: "PdfPageChanged",
+            page: pageNum,
+            total_pages: _pdfPageCount
+        });
+
+        var statusEl = document.getElementById("status");
+        if (statusEl) {
+            statusEl.textContent = "Page " + (pageNum + 1) + " of " + _pdfPageCount;
+        }
+    }).catch(function (err) {
+        sendEvent({ type: "Error", message: "Failed to render page " + pageNum + ": " + err.message });
+    });
+}
+
+/**
+ * Render text layer spans from PDF.js text content for text selection.
+ * @param {Object} textContent - PDF.js TextContent object.
+ * @param {HTMLElement} container - The text layer div.
+ * @param {Object} viewport - PDF.js viewport.
+ * @param {number} scale - The rendering scale factor.
+ */
+function renderTextLayer(textContent, container, viewport, scale) {
+    var items = textContent.items;
+    for (var i = 0; i < items.length; i++) {
+        var item = items[i];
+        if (!item.str) continue;
+
+        var tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+
+        var span = document.createElement("span");
+        span.textContent = item.str;
+        span.style.position = "absolute";
+        // tx[4] = x position, tx[5] = y position in viewport coords
+        span.style.left = (tx[4] / scale) + "px";
+        span.style.top = (tx[5] / scale - item.height) + "px";
+        span.style.fontSize = (item.height) + "px";
+        span.style.fontFamily = "sans-serif";
+        span.style.whiteSpace = "pre";
+        span.style.color = "transparent";
+        span.style.userSelect = "text";
+        span.style.cursor = "text";
+
+        container.appendChild(span);
+    }
+}
+
+/**
+ * Detect text selection after a mouseup event on the PDF text layer.
+ * @param {number} pageNum - 0-indexed page number where selection occurred.
+ */
+function detectTextSelection(pageNum) {
+    var selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+
+    var text = selection.toString().trim();
+    if (text.length === 0) return;
+
+    sendEvent({
+        type: "PdfTextSelected",
+        text: text,
+        page: pageNum
+    });
+}
+
+/**
+ * Navigate to a specific page in the loaded PDF.
+ * @param {number} page - 0-indexed page number.
+ */
+function pdfGotoPage(page) {
+    if (_currentMode !== "pdf-interactive") {
+        sendEvent({ type: "Error", message: "PdfGotoPage: not in PDF interactive mode" });
+        return;
+    }
+    renderPdfPage(page);
+}
+
+/**
+ * Search for text in the loaded PDF.
+ * Iterates through pages, finds matches, navigates to the first match.
+ * @param {string} query - Search text.
+ * @param {boolean} highlightAll - Whether to highlight all matches.
+ */
+function pdfSearch(query, highlightAll) {
+    if (_currentMode !== "pdf-interactive" || !_pdfDoc) {
+        sendEvent({ type: "Error", message: "PdfSearch: no PDF loaded in interactive mode" });
+        return;
+    }
+
+    if (!query || query.length === 0) return;
+
+    var totalMatches = 0;
+    var firstMatchPage = -1;
+    var pagesSearched = 0;
+    var queryLower = query.toLowerCase();
+
+    for (var p = 0; p < _pdfPageCount; p++) {
+        (function (pageIdx) {
+            _pdfDoc.getPage(pageIdx + 1).then(function (page) {
+                return page.getTextContent();
+            }).then(function (textContent) {
+                var pageText = "";
+                for (var i = 0; i < textContent.items.length; i++) {
+                    pageText += textContent.items[i].str + " ";
+                }
+                var pageTextLower = pageText.toLowerCase();
+                var idx = 0;
+                while ((idx = pageTextLower.indexOf(queryLower, idx)) !== -1) {
+                    totalMatches++;
+                    if (firstMatchPage < 0) {
+                        firstMatchPage = pageIdx;
+                    }
+                    idx += queryLower.length;
+                }
+                pagesSearched++;
+                if (pagesSearched === _pdfPageCount) {
+                    // All pages searched — report results and navigate.
+                    var statusEl = document.getElementById("status");
+                    if (statusEl) {
+                        statusEl.textContent = totalMatches + " match(es) for \"" + query + "\"";
+                    }
+                    if (firstMatchPage >= 0 && firstMatchPage !== _pdfCurrentPage) {
+                        renderPdfPage(firstMatchPage);
+                    }
+                }
+            }).catch(function () {
+                pagesSearched++;
+            });
+        })(p);
+    }
+}
+
+/**
+ * Set up keyboard navigation for PDF pages (arrow keys, PgUp/PgDn).
+ */
+function setupPdfKeyboardNavigation() {
+    document.addEventListener("keydown", function (event) {
+        if (_currentMode !== "pdf-interactive" || !_pdfDoc) return;
+
+        switch (event.key) {
+            case "ArrowRight":
+            case "PageDown":
+                event.preventDefault();
+                if (_pdfCurrentPage < _pdfPageCount - 1) {
+                    renderPdfPage(_pdfCurrentPage + 1);
+                }
+                break;
+            case "ArrowLeft":
+            case "PageUp":
+                event.preventDefault();
+                if (_pdfCurrentPage > 0) {
+                    renderPdfPage(_pdfCurrentPage - 1);
+                }
+                break;
+            case "Home":
+                event.preventDefault();
+                renderPdfPage(0);
+                break;
+            case "End":
+                event.preventDefault();
+                renderPdfPage(_pdfPageCount - 1);
+                break;
+        }
+    });
+}
+
+// Initialize PDF keyboard navigation.
+setupPdfKeyboardNavigation();
 
 // ---------------------------------------------------------------------------
 // Coordinate round-trip validation (SPEC Risk 3)

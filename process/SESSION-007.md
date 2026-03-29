@@ -21,3 +21,10 @@ GREEN command_pdf_search_round_trip
 GREEN event_pdf_loaded_round_trip
 GREEN event_pdf_page_changed_round_trip
 GREEN event_pdf_text_selected_round_trip
+DECISION  OSD container changed from #viewer to #osd-container — enables independent
+          show/hide for dual rendering modes without destroying the OSD instance
+DECISION  Single-page rendering with keyboard navigation (ArrowLeft/Right, PgUp/PgDn,
+          Home/End) — simpler than scrollable multi-page for v1
+DECISION  Text layer uses transparent colored spans positioned via PDF.js transform data —
+          enables native text selection without pdfjsLib.renderTextLayer (which requires
+          the full viewer build)
