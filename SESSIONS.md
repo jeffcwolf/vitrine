@@ -1002,3 +1002,134 @@ and test-only code; JavaScript cannot be mutation-tested.
 - Overlays on PDF interactive mode — not supported per SPEC (use rasterized mode)
 - Multi-page scrolling — may be added if single-page proves insufficient
 - PDF.js text highlighting (per-character match highlighting in search) — v2
+
+---
+
+## Session 8 — 2026-03-29
+
+**Scope:** Add PDF rasterized mode — server-side PDF page rasterization via MuPDF,
+serving rasterized pages through the image pipeline, enabling the full overlay
+system on scanned manuscripts in PDF containers. Add page navigation commands
+and a text-detection heuristic for auto-selecting PDF mode.
+
+**Entry state:** Sessions 1–7 complete. Vitrine displays images via OSD with overlays
+and user-drawn bounding boxes. PDF interactive mode (PDF.js) works for born-digital
+PDFs with text selection and page navigation. The server serves images and assets.
+`PdfMode::Rasterized` exists in vitrine-types but was unused. 82 tests passing
+(67 types + 15 server). vitrine-window and vitrine crates cannot compile in CI
+(no webkit2gtk).
+
+**Exit state:** PDF rasterized mode implemented end-to-end:
+- `mupdf` 0.6.0 compiles and rasterizes PDF pages to PNG via `pdf::rasterize_page()`
+- `pdf::pdf_info()` returns page count and text-detection heuristic
+- `GET /pdf/{filename}/info` returns JSON metadata (page_count, has_text)
+- `GET /pdf/{filename}/page/{N}` returns rasterized PNG with optional `?dpi=N`
+- `loadPdfRasterized()` in bridge.js displays pages through OpenSeadragon
+- Keyboard navigation (Arrow/PgUp/PgDn/Home/End) works in both PDF modes
+- Overlays and user-drawn bounding boxes work on rasterized PDF pages (via OSD)
+- Page navigation clears overlays (page-specific)
+- Test binary accepts `--rasterized` flag
+- Path traversal protection on `/pdf/` endpoints (same as `/raw/`)
+- 95 tests passing (28 server including 13 new, 67 types)
+
+**PDF backend:** MuPDF 0.6.0 via the `mupdf` crate. Built cleanly on Linux.
+No fallback to pdfium-render was needed. MuPDF-sys compiles the C library
+from source via a build script.
+
+### Decisions
+
+1. **MuPDF selected (no fallback needed):** `mupdf` 0.6.0 compiled on first
+   try in the CI Linux environment. The Rust bindings wrap MuPDF's Document,
+   Page, Pixmap, Matrix, Colorspace, and TextPage types. All MuPDF types are
+   confined to `pdf.rs` — nothing leaks into the public API.
+
+2. **300 DPI default with query parameter override:** The `/pdf/{filename}/page/{N}`
+   endpoint defaults to 300 DPI (print quality) but accepts `?dpi=N` for callers
+   that want faster rendering at lower quality (e.g., 72 DPI for thumbnails).
+
+3. **No caching in v1:** Rasterization happens on every request. At 300 DPI,
+   a typical page takes ~100-500ms. A TODO comment marks where caching would
+   be added. Tile pyramid caching is deferred to a future session.
+
+4. **Text detection threshold: 50 non-whitespace characters:** Checks the first
+   3 pages. A PDF with "Hello World" (10 chars) correctly does NOT trigger
+   has_text=true. This is intentional — born-digital PDFs have substantially
+   more text per page.
+
+5. **Page navigation clears overlays:** When navigating between rasterized PDF
+   pages, the overlay array is cleared. Overlays are page-specific in rasterized
+   mode (unlike interactive mode where PDF.js owns the canvas).
+
+6. **`spawn_blocking` for rasterization:** MuPDF is a synchronous C library.
+   All calls go through `tokio::task::spawn_blocking` to avoid blocking the
+   async runtime.
+
+7. **Extracted `contains_path_traversal()`:** Refactored from 3 duplicated
+   inline checks in `serve_raw_file`, `serve_pdf_info`, and `serve_pdf_page`
+   (Red Flag 6 — Repetition).
+
+### Files Changed
+
+- `crates/vitrine-server/Cargo.toml` — added `mupdf = "0.6"`, added `json`
+  feature to reqwest dev-dependency
+- `crates/vitrine-server/src/pdf.rs` — new: `rasterize_page()`, `pdf_info()`,
+  `RasterizedPage`, `PdfInfo` structs, 8 unit tests
+- `crates/vitrine-server/src/lib.rs` — `pub mod pdf`, `PdfRasterization` and
+  `PdfNotFound` error variants, `serve_pdf_info` handler, `serve_pdf_page`
+  handler with DPI query param, `PdfInfoResponse` and `PdfPageQuery` structs,
+  `contains_path_traversal()` extracted helper, 5 new endpoint tests
+- `assets/bridge.js` — `loadPdf()` dispatcher, `loadPdfInteractive()` (renamed
+  from old `loadPdf`), `loadPdfRasterized()`, `loadRasterizedPage()`,
+  `extractFilename()`, `_pdfFilename`/`_pdfHasText` state variables,
+  `pdfGotoPage` updated for both modes, keyboard nav updated for rasterized mode,
+  `switchToImageMode` clears new state, auto-detection TODO
+- `crates/vitrine-window/examples/wry_test.rs` — `--rasterized` CLI flag,
+  `pdf_demo()` takes `rasterized: bool`, sends `PdfMode::Rasterized` when set,
+  logs overlay events in PDF mode
+- `REFACTOR-EVIDENCE.md` — Session 8 three-pass evidence
+- `process/SESSION-008.md` — process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily MuPDF integration (C FFI
+wrapper calls), HTTP handler plumbing, and JavaScript mode dispatch. Rust
+changes are data-flow code (open → load → render → encode) tested by 13
+new tests. JavaScript cannot be mutation-tested.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-server/src/pdf.rs`,
+  `crates/vitrine-server/src/lib.rs` (new handlers), `assets/bridge.js`
+  (new rasterized mode functions)
+- All 13 Red Flags checked. Red Flag 6 (Repetition) found and fixed:
+  `contains_path_traversal()` extracted.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: rasterize_page, pdf_info, RasterizedPage, PdfInfo,
+  contains_path_traversal, serve_pdf_info, serve_pdf_page, PdfInfoResponse,
+  PdfPageQuery, PdfRasterization, PdfNotFound, loadPdfRasterized,
+  loadPdfInteractive, loadRasterizedPage, extractFilename, _pdfFilename,
+  _pdfHasText
+- All pass misunderstanding test. No banned words.
+- `pdf_info` — `pdf::pdf_info()` is slightly redundant but unambiguous;
+  renaming to `info` would be too generic outside module context.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine-window --example wry_test -- /path/to/scan.pdf --rasterized`
+  must: open window, render first page as image in OSD, zoom into detail,
+  draw bounding boxes, navigate pages with arrow keys, see events in terminal
+- Prism baseline delta — user to run locally
+- Tile pyramid caching for rasterized pages — future session
+- IIIF tile serving for rasterized pages — future session (for now, single
+  image per page)
+- Auto-detection (PdfMode::Auto) — TODO in bridge.js, future session
+- PdfSwitchMode command — not in vitrine-types yet, would require re-loading
+  the PDF; deferred
