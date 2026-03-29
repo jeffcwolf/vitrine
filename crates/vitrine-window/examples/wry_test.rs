@@ -43,8 +43,9 @@ use vitrine_types::{
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: wry_test <path/to/image-or-pdf>");
+        eprintln!("Usage: wry_test <path/to/image-or-pdf> [--rasterized]");
         eprintln!("Opens a viewer window displaying the given image or PDF.");
+        eprintln!("  --rasterized  Use rasterized mode for PDFs (server-side rendering via OSD)");
         std::process::exit(1);
     }
 
@@ -53,6 +54,8 @@ fn main() {
         eprintln!("Error: file not found: {}", file_path.display());
         std::process::exit(1);
     }
+
+    let rasterized = args.iter().any(|a| a == "--rasterized");
 
     let is_pdf = file_path
         .extension()
@@ -107,7 +110,7 @@ fn main() {
     // Background thread: command/event sequence.
     std::thread::spawn(move || {
         if is_pdf {
-            pdf_demo(handle, filename);
+            pdf_demo(handle, filename, rasterized);
         } else {
             overlay_demo(handle, filename);
         }
@@ -327,17 +330,27 @@ fn add_demo_overlays(handle: &vitrine_window::ViewerHandle) {
 }
 
 /// Run the PDF viewing demo on a background thread.
-fn pdf_demo(handle: vitrine_window::ViewerHandle, filename: String) {
-    println!("PDF mode: loading {filename}");
+fn pdf_demo(handle: vitrine_window::ViewerHandle, filename: String, rasterized: bool) {
+    let mode_name = if rasterized {
+        "rasterized"
+    } else {
+        "interactive"
+    };
+    println!("PDF mode: loading {filename} ({mode_name})");
 
     loop {
         for event in handle.poll_events() {
             match &event {
                 ViewerEvent::Ready => {
-                    println!("Ready received, sending LoadPdf...");
+                    println!("Ready received, sending LoadPdf ({mode_name})...");
+                    let mode = if rasterized {
+                        PdfMode::Rasterized
+                    } else {
+                        PdfMode::Interactive
+                    };
                     let cmd = ViewerCommand::LoadPdf {
                         path: PathBuf::from(&filename),
-                        mode: PdfMode::Interactive,
+                        mode,
                         initial_page: None,
                     };
                     handle.send(cmd).expect("failed to send LoadPdf");
@@ -347,12 +360,24 @@ fn pdf_demo(handle: vitrine_window::ViewerHandle, filename: String) {
                     has_text,
                 } => {
                     println!(">>> PDF loaded: {page_count} pages, has_text={has_text}");
+                    if rasterized {
+                        println!(
+                            "PDF loaded in rasterized mode. Use arrow keys to navigate pages."
+                        );
+                        println!("Overlays are available.");
+                    }
                 }
                 ViewerEvent::PdfPageChanged { page, total_pages } => {
                     println!(">>> Page changed: {page}/{total_pages} (0-indexed)");
                 }
                 ViewerEvent::PdfTextSelected { text, page } => {
                     println!(">>> Text selected on page {page}: \"{text}\"");
+                }
+                ViewerEvent::OverlayCreated { id, geometry } => {
+                    println!(">>> Overlay created: id={id}, geometry={geometry:?}");
+                }
+                ViewerEvent::OverlayDeleted { id } => {
+                    println!(">>> Overlay deleted: id={id}");
                 }
                 ViewerEvent::Error { message } => {
                     println!("!!! Error: {message}");

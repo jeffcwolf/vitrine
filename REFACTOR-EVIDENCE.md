@@ -884,3 +884,88 @@ to clarify the transform math.
   all are required and distinct. No grouping needed.
 
 **Changes:** Added explaining variables `cssLeft` and `cssTop` in `renderTextLayer`.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 8
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `crates/vitrine-server/src/pdf.rs`, `crates/vitrine-server/src/lib.rs`
+(new handlers and routes), `assets/bridge.js` (rasterized PDF mode functions).
+
+**Findings:**
+- `pdf.rs` is a deep module: 2-function public API (`rasterize_page`, `pdf_info`)
+  hides MuPDF Document, Page, Pixmap, Matrix, Colorspace, TextPage, TextPageFlags
+  lifecycle, PNG encoding via write_to, text extraction with character counting
+  heuristic, and error mapping. No MuPDF types leak into the public interface.
+- **Red Flag 6 (Repetition):** Path traversal check (`contains("..") || contains('/')`)
+  was duplicated across `serve_raw_file`, `serve_pdf_info`, and `serve_pdf_page`.
+  Extracted to `contains_path_traversal()` function.
+- `PdfInfoResponse` is private to `lib.rs` — used only by `serve_pdf_info`. Not
+  public, not a shallow wrapper — it maps `PdfInfo` to a JSON-serializable form.
+- `serve_pdf_info` and `serve_pdf_page` both use `spawn_blocking` — not duplicated
+  logic, each calls a different pdf function with different error handling.
+- No temporal decomposition in new code.
+- No pass-through methods.
+
+**Changes:** Extracted `contains_path_traversal()` helper from 3 duplicated inline checks.
+
+## Pass 2 — ARC names (surface)
+
+**Examined:** All new names in `pdf.rs`, `lib.rs` handlers, and `bridge.js`.
+
+**Rust names:**
+- `rasterize_page` — verb+noun, clear action
+- `pdf_info` — module is `pdf`, callers write `pdf::pdf_info()` — redundant but
+  unambiguous; renaming to `info` would be too generic outside module context
+- `RasterizedPage` — noun describing the product
+- `PdfInfo` — clear struct name
+- `contains_path_traversal` — boolean function reads as question, returns bool
+- `PdfInfoResponse` — private, clear JSON response struct
+- `PdfPageQuery` — private, clear query parameters struct
+- `serve_pdf_info`, `serve_pdf_page` — match `serve_raw_file` naming convention
+- `non_whitespace_count` — descriptive explaining variable
+- `pages_to_check` — clear scope-limited name
+
+**JavaScript names:**
+- `loadPdfRasterized` — verb+adjective, clear
+- `loadPdfInteractive` — matches rasterized naming
+- `loadRasterizedPage` — verb+noun, clear action
+- `extractFilename` — verb+noun, clear
+- `_pdfFilename` — module-level state, underscore convention matches existing code
+- `_pdfHasText` — boolean reads as statement
+
+**Banned words check:** No uses of "data", "info" (except `PdfInfo` which is
+spec-mandated), "handle", "process", "check", "manager", "helper", "utils".
+
+**Changes:** None needed — all names pass misunderstanding test.
+
+## Pass 3 — ARC expression (surface)
+
+**Examined:** All new code in `pdf.rs`, `lib.rs`, `bridge.js`, `wry_test.rs`.
+
+**Comments:**
+- `pdf.rs` module doc explains *what* it hides and points to ADR-006 for *why*
+- `// SAFETY:` not needed — no `.unwrap()` in library code; `.unwrap_or("")`
+  on `to_str()` is safe (empty string triggers MuPDF error with clear message)
+- TODO comment about caching explains *why* it's deferred — decision comment
+- `// Rasterization is CPU-bound — run on a blocking thread` explains *why*
+  `spawn_blocking` is used instead of running directly on async executor
+- No comments restating code
+
+**Control flow:**
+- Guard clauses in `rasterize_page`: file open error, page count error,
+  page range check — all return early before main logic
+- Guard clauses in handlers: path traversal → 400, file not found → 404
+- No nesting deeper than 2 levels
+- `loadRasterizedPage` in bridge.js has guard clause for range check
+
+**Functions:**
+- `rasterize_page` does one thing: open PDF → load page → render → encode PNG
+- `pdf_info` does one thing: open PDF → count pages → check text
+- `serve_pdf_info` and `serve_pdf_page` each do one thing: validate → delegate → respond
+- `loadPdfRasterized` does one thing: fetch info → load first page
+- `extractFilename` does one thing: extract filename from path
+
+**Changes:** None needed.
