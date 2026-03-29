@@ -1365,14 +1365,17 @@ function renderTextLayer(textContent, container, viewport, scale) {
         var item = items[i];
         if (!item.str) continue;
 
+        // Transform item coordinates to viewport space.
+        // tx[4] and tx[5] are the x/y translation components of the combined matrix.
         var tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+        var cssLeft = tx[4] / scale;
+        var cssTop = tx[5] / scale - item.height;
 
         var span = document.createElement("span");
         span.textContent = item.str;
         span.style.position = "absolute";
-        // tx[4] = x position, tx[5] = y position in viewport coords
-        span.style.left = (tx[4] / scale) + "px";
-        span.style.top = (tx[5] / scale - item.height) + "px";
+        span.style.left = cssLeft + "px";
+        span.style.top = cssTop + "px";
         span.style.fontSize = (item.height) + "px";
         span.style.fontFamily = "sans-serif";
         span.style.whiteSpace = "pre";

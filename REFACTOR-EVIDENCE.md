@@ -776,4 +776,111 @@ JavaScript functions:
 - `deleteOverlayById`: one thing (delete + notify). Same atomic coupling as above.
 - No function has more than 4 parameters. `hitTestOverlays` went from 2 to 3 — acceptable.
 
+**Changes (Session 6):** None required.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 7
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** New code in `vitrine-types/src/lib.rs` (5 new enum variants),
+`vitrine-server/src/lib.rs` (PDF MIME type, PDF.js asset embedding),
+`assets/bridge.js` (PDF.js rendering, mode switching, navigation, search,
+text selection).
+
+**Design Process Checklist:**
+
+- [x] **Complexity hidden:** bridge.js hides PDF.js document lifecycle, page
+  rendering, text layer construction, scale calculations, keyboard navigation,
+  and search behind `handleCommand(json)`. No PDF.js types leak to Rust.
+- [x] **Two alternative interfaces:** Single-page vs multi-page scrolling were
+  evaluated. Single-page chosen for v1 simplicity (documented in SESSIONS.md).
+- [x] **Every pub item has 2+ callers:** New ViewerCommand variants are sent by
+  Rust (vitrine-window `evaluate_script`) and dispatched by JS (`handleCommand`).
+  New ViewerEvent variants are emitted by JS (`sendEvent`) and parsed by Rust.
+- [x] **No internal types in public interfaces:** PDF.js objects (`_pdfDoc`,
+  viewport, textContent) never appear in IPC messages. Only primitive fields
+  (page numbers, strings, booleans) cross the boundary.
+- [x] **Every function does one thing:** `loadPdf` loads a document, `renderPdfPage`
+  renders a page, `renderTextLayer` builds selectable text spans, `detectTextSelection`
+  checks for and reports selections, `pdfSearch` finds matches across pages.
+- [x] **No pass-through methods:** `pdfGotoPage` adds mode validation before
+  calling `renderPdfPage` — not a forwarding method.
+- [x] **No temporal decomposition:** `switchToPdfMode`/`switchToImageMode` are
+  mode switches, not stages of a single operation.
+
+**Red Flags checked (all 13):**
+1. Shallow Module — No. PDF module hides significant PDF.js complexity.
+2. Information Leakage — No. All PDF.js internals stay in bridge.js.
+3. Temporal Decomposition — No. See above.
+4. Overexposure — No. Only primitive types in IPC events.
+5. Pass-Through — No. `pdfGotoPage` adds validation.
+6. Repetition — No. Each function has distinct logic.
+7. Special-General Mixture — No. All code handles PDF viewing.
+8. Conjoined Methods — No. `loadPdf` and `renderPdfPage` are independently callable.
+9. Hard to Describe — No. All functions have one-sentence descriptions.
+10. Hard to Pick a Name — No. All names chosen without difficulty.
+11. Nonobvious Code — Text layer positioning uses explaining variables (`cssLeft`, `cssTop`).
+12. Too Many Arguments — Max 4 parameters (`renderTextLayer`). Acceptable.
+13. Exceptions for Special Cases — No. Guard clauses handle invalid states cleanly.
+
+**Changes:** Added `cssLeft` and `cssTop` explaining variables in `renderTextLayer`
+to clarify the transform math.
+
+## Pass 2 — ARC names (surface)
+
+**Examined:** All new names in this session.
+
+**Misunderstanding test results:**
+- `_currentMode` — "current" is necessary; mode can change. Unambiguous.
+- `_pdfDoc` — PDF.js convention; `doc` is the PDF.js document object.
+- `_pdfCurrentPage` — 0-indexed per contract. Doc comment clarifies.
+- `_pdfPageCount` — "count" is standard; not confused with current page.
+- `switchToImageMode` / `switchToPdfMode` — imperative, specific action.
+- `loadPdf` — matches `loadImage` naming pattern. Unambiguous.
+- `renderPdfPage` — "render" is precise (not "process" or "handle").
+- `renderTextLayer` — "text layer" is standard PDF.js terminology.
+- `detectTextSelection` — "detect" = check for and report. Specific.
+- `pdfGotoPage` — matches the `PdfGotoPage` command variant name.
+- `pdfSearch` — matches the `PdfSearch` command variant name.
+- `setupPdfKeyboardNavigation` — long but scope-appropriate (called once).
+- `PdfLoaded`, `PdfPageChanged`, `PdfTextSelected` — event names describe
+  what happened, past tense. Consistent with `ImageLoaded`, `OverlayClicked`.
+- `PdfGotoPage` — "goto" is standard UI terminology for navigation.
+- `PdfSearch` — "search" is unambiguous in PDF context.
+- `has_text` — boolean reads as assertion: "PDF has text." Pass.
+
+**Banned words check:** No uses of `get`, `process`, `handle`, `check`, `data`,
+`info`, `item`, `flag` in new names. `handleCommand` is pre-existing.
+
 **Changes:** None required.
+
+## Pass 3 — ARC expression (surface)
+
+**Comments:**
+- No comments restate code. All new comments explain why or provide context.
+- Decision comment in `renderTextLayer`: "tx[4] and tx[5] are the x/y translation
+  components" — explains non-obvious array indices. Kept.
+
+**Guard clauses:**
+- `loadPdf`: 3 guard clauses (no pdfjsLib, no path, rasterized mode). Happy path
+  at lowest indentation. Pass.
+- `renderPdfPage`: 2 guard clauses (no doc, out of range). Pass.
+- `pdfGotoPage`: 1 guard clause (wrong mode). Pass.
+- `pdfSearch`: 1 guard clause (no doc/wrong mode) + empty query check. Pass.
+- `detectTextSelection`: 2 guard clauses (no selection, empty text). Pass.
+
+**Control flow:**
+- Maximum nesting in new code: 3 levels (in `pdfSearch`'s IIFE + promise chain
+  + while loop). Inherent to the async search pattern — cannot be flattened
+  without losing the closure over `pageIdx`. Acceptable.
+- All boolean conditions positive. No double negatives.
+
+**Functions:**
+- All new functions do one thing at one level of abstraction.
+- No function has more than 4 parameters.
+- `renderTextLayer` has 4 parameters (textContent, container, viewport, scale) —
+  all are required and distinct. No grouping needed.
+
+**Changes:** Added explaining variables `cssLeft` and `cssTop` in `renderTextLayer`.
