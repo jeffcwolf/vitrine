@@ -686,7 +686,8 @@ function handleCommand(commandJson) {
                     statusEl.textContent = "Command: " + type;
                 }
                 break;
-            }
+          }
+        }
     } catch (e) {
         console.error("handleCommand error:", e);
         sendEvent({ type: "Error", message: "handleCommand failed: " + e.message });

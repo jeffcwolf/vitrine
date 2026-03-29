@@ -22,9 +22,10 @@ use vitrine::{
 };
 
 fn main() -> iced::Result {
-    iced::application("Vitrine Basic Viewer", App::update, App::view)
+    iced::application(App::new, App::update, App::view)
+        .title("Vitrine Basic Viewer")
         .subscription(App::subscription)
-        .run_with(App::new)
+        .run()
 }
 
 struct App {
