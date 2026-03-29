@@ -32,10 +32,6 @@ pub struct ViewerManager {
     next_id: u64,
     runtime: tokio::runtime::Runtime,
     server_handle: Option<vitrine_server::ServerHandle>,
-    /// Used solely for creating native windows — never run. Iced's winit
-    /// event loop pumps the platform event system, which dispatches events
-    /// to all windows including tao-created ones.
-    event_loop: tao::event_loop::EventLoop<()>,
 }
 
 /// Groups the native window, webview, and communication handle for one viewer.
@@ -46,10 +42,10 @@ pub struct ViewerManager {
 struct ViewerEntry {
     /// Thread-safe handle for command/event communication.
     handle: vitrine_window::ViewerHandle,
-    /// GUI-thread webview component — dropped before `_window`.
+    /// GUI-thread webview component — dropped before `_native_window`.
     viewer_window: vitrine_window::ViewerWindow,
     /// Kept alive to prevent native window destruction — dropped last.
-    _window: tao::window::Window,
+    _native_window: vitrine_window::NativeWindow,
 }
 
 /// Errors from the Vitrine facade.
@@ -78,9 +74,8 @@ pub enum VitrineError {
 impl ViewerManager {
     /// Start the local HTTP server and prepare for opening viewer windows.
     ///
-    /// Creates a dedicated tokio runtime for the server, starts it on
-    /// `127.0.0.1` with an OS-assigned port, and initializes the platform
-    /// event loop for native window creation.
+    /// Creates a dedicated tokio runtime for the server and starts it on
+    /// `127.0.0.1` with an OS-assigned port.
     ///
     /// # Errors
     ///
@@ -90,7 +85,6 @@ impl ViewerManager {
         let runtime = tokio::runtime::Runtime::new().map_err(VitrineError::Runtime)?;
         let server_handle = runtime.block_on(vitrine_server::start(config))?;
         let server_port = server_handle.port();
-        let event_loop = tao::event_loop::EventLoop::new();
 
         Ok(Self {
             viewers: HashMap::new(),
@@ -98,13 +92,12 @@ impl ViewerManager {
             next_id: 0,
             runtime,
             server_handle: Some(server_handle),
-            event_loop,
         })
     }
 
     /// Open a new viewer window and return its unique identifier.
     ///
-    /// Creates a native window via tao and attaches a wry webview that loads
+    /// Creates a platform-native window and attaches a wry webview that loads
     /// the viewer HTML from the local server. The window is ready to receive
     /// commands once [`ViewerEvent::Ready`] arrives via [`Self::poll_events`].
     ///
@@ -118,23 +111,18 @@ impl ViewerManager {
         let id = ViewerId(self.next_id);
         self.next_id += 1;
 
-        let window = tao::window::WindowBuilder::new()
-            .with_title(&config.title)
-            .with_inner_size(tao::dpi::LogicalSize::new(config.width, config.height))
-            .build(&self.event_loop)
-            .map_err(|e| {
-                VitrineError::Window(vitrine_window::WindowError::WebviewCreation(e.to_string()))
-            })?;
+        let native_window =
+            vitrine_window::create_native_window(&config.title, config.width, config.height)?;
 
         let (viewer_window, handle) =
-            vitrine_window::ViewerWindow::new(&window, &config, self.server_port)?;
+            vitrine_window::ViewerWindow::new(&native_window, &config, self.server_port)?;
 
         self.viewers.insert(
             id,
             ViewerEntry {
                 handle,
                 viewer_window,
-                _window: window,
+                _native_window: native_window,
             },
         );
 

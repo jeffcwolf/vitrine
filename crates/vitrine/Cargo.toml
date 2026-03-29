@@ -9,8 +9,6 @@ vitrine-window = { workspace = true }
 vitrine-server = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tao = { workspace = true }
-raw-window-handle = { workspace = true }
 
 [dev-dependencies]
 iced = { workspace = true }

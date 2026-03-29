@@ -642,3 +642,116 @@ Window creation and command dispatch require a display server.
   is `!Send` because wry::WebView is `!Send`). May need to split into a Send
   handle + main-thread state.
 - Linux GTK conflict investigation — Session 13
+
+---
+
+## Session 5b — 2026-03-29
+
+**Scope:** Fix the tao/winit `NSApplication` delegate conflict that crashes
+the Iced test app on macOS. Replace tao-based window creation in
+`ViewerManager::open()` with direct native macOS window creation via Cocoa
+APIs.
+
+**Entry state:** Sessions 1–5 complete. Full stack works in standalone
+`wry_test.rs` (tao on main thread, no Iced). Iced test app crashes when
+opening a viewer window with "tried to get a delegate that was not the one
+Winit has registered" because tao and winit both try to own `NSApplication`.
+
+**Exit state:** `ViewerManager::open()` uses `create_native_window()` (Cocoa
+`NSWindow` on macOS, error stub on other platforms) instead of tao. tao removed
+from vitrine's runtime dependencies (stays as dev-dep in vitrine-window for
+`wry_test.rs`). Non-macOS platforms get a clear error message. 57 tests pass
+(45 types + 12 server). vitrine-window and vitrine crates cannot compile on
+Linux CI (no webkit2gtk) — user to verify on macOS.
+
+### Why tao had to go
+
+tao creates its own `NSApplication` delegate on macOS. winit (used by Iced)
+creates its own. Only one delegate can exist per `NSApplication` — the second
+one crashes. This is a fundamental macOS constraint, not a bug in either
+library. The standalone `wry_test.rs` works because tao runs alone (no winit).
+
+### The native window approach
+
+`wry::WebViewBuilder::build()` only needs `&impl HasWindowHandle` — it does
+not care how the window was created. A bare `NSWindow` created via the `cocoa`
+crate participates in whatever event loop is already running (Iced's winit
+loop). No delegate conflict because no `NSApplication` is created.
+
+The `cocoa` crate (0.26) uses `objc` 0.2 which is already in the dependency
+tree. On macOS, `NativeWindow` wraps an `NSWindow` and implements
+`HasWindowHandle` (returns `AppKitWindowHandle` with the contentView pointer)
+and `HasDisplayHandle`. On non-macOS, `create_native_window()` returns
+`WindowError::WebviewCreation` with a clear message pointing to Session 13.
+
+### Decisions
+
+1. **cocoa crate as direct dependency:** Added as `[target.'cfg(target_os = "macos")'.dependencies]` in vitrine-window. Not re-exported from wry. Used only
+   for `NSWindow` creation — all unsafe Cocoa FFI is contained in
+   `native_window.rs`.
+
+2. **NativeWindow is pub from vitrine-window:** The vitrine crate stores it
+   in `ViewerEntry` alongside `ViewerWindow` and `ViewerHandle`. Drop ordering
+   is handle → viewer_window → _native_window (webview dropped before window).
+
+3. **Non-macOS stub returns error:** Rather than `compile_error!` (which
+   would break cross-compilation checks), the stub returns a runtime error
+   with a clear message. This allows `cargo check` to pass on all platforms.
+
+### Files Changed
+
+- `crates/vitrine-window/src/native_window.rs` — new: NativeWindow struct
+  (macOS + non-macOS), create_native_window(), HasWindowHandle/HasDisplayHandle
+  impls, Drop impl, 3 tests
+- `crates/vitrine-window/Cargo.toml` — added cocoa 0.26, objc 0.2 as
+  macOS-only deps
+- `crates/vitrine-window/src/lib.rs` — added native_window module, pub
+  re-exports of NativeWindow and create_native_window
+- `crates/vitrine/src/lib.rs` — ViewerManager: removed event_loop field,
+  open() uses create_native_window instead of tao, ViewerEntry._native_window
+  replaces _window
+- `crates/vitrine/Cargo.toml` — removed tao and raw-window-handle from deps
+- `REFACTOR-EVIDENCE.md` — Session 5b three-pass evidence
+- `process/SESSION-005b.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — new code is Cocoa FFI and cfg-gated stubs;
+neither can be mutation-tested without a macOS display server.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-window/src/native_window.rs`,
+  `crates/vitrine/src/lib.rs` (modified sections)
+- All 13 Red Flags checked. No issues found.
+- native_window.rs is a deep module: 1 function + 2 trait impls hide ~50 lines
+  of unsafe Cocoa FFI, nil checks, NSWindow lifecycle, raw-window-handle wiring.
+
+### Naming Review
+
+- Names reviewed: NativeWindow, create_native_window, ns_window, ns_view,
+  _native_window, _private, content_rect, ns_title
+- All pass misunderstanding test. No banned words.
+- `NativeWindow` — "native" distinguishes from the wry WebView.
+
+### What remains for multi-platform support (Session 13)
+
+- **Windows:** `CreateWindowExW` via the `windows` crate → `Win32WindowHandle`
+- **Linux:** `gtk::Window::new()` via the `gtk` crate → `XlibWindowHandle` or
+  `WaylandWindowHandle`
+- The `create_native_window` function signature and `NativeWindow` trait impls
+  are the same on all platforms — only the internal implementation changes.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run both `wry_test.rs` (standalone) and
+  `basic_viewer.rs` (Iced integration) to confirm no crash
+- Prism baseline delta — user to run locally
+- Windows native window creation — Session 13
+- Linux native window creation — Session 13
+- Evaluate whether `NSWindow.close` in Drop is sufficient or whether
+  `release` is also needed (depends on Cocoa retain count semantics)

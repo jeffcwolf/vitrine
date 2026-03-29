@@ -18,6 +18,10 @@
 use crossbeam_channel::{Receiver, Sender};
 use vitrine_types::{ViewerCommand, ViewerConfig, ViewerEvent};
 
+mod native_window;
+pub use native_window::NativeWindow;
+pub use native_window::create_native_window;
+
 // ---------------------------------------------------------------------------
 // Embedded assets — compiled into the binary from the `assets/` directory.
 // The server serves these over HTTP; they are embedded here so the crate
