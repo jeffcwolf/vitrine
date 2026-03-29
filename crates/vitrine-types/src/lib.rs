@@ -225,6 +225,17 @@ pub enum ViewerCommand {
         /// a viewer-defined duration if `None`.
         duration_ms: Option<u64>,
     },
+    /// Enable or disable drawing mode. When enabled, the user can draw
+    /// rectangles on the image that persist as overlays and emit
+    /// `OverlayCreated` events.
+    SetDrawingMode {
+        /// Whether drawing mode is active.
+        enabled: bool,
+        /// Style to apply to user-drawn overlays.
+        style: OverlayStyle,
+        /// Group name assigned to user-drawn overlays (for batch clearing).
+        group: Option<String>,
+    },
     /// Apply a visual theme to the viewer.
     SetTheme {
         /// Theme name or configuration string.
@@ -268,6 +279,20 @@ pub enum ViewerEvent {
         bounds: Region,
         /// The current zoom level.
         zoom: f64,
+    },
+    /// The user drew a new overlay in the viewer (drawing mode was active).
+    /// The overlay has been added to the viewer's overlay list and is visible.
+    OverlayCreated {
+        /// Auto-generated unique id for the new overlay.
+        id: String,
+        /// The geometry of the drawn overlay in normalized coordinates.
+        geometry: OverlayGeometry,
+    },
+    /// An overlay was deleted by the user in the viewer (e.g., via right-click
+    /// or keyboard shortcut).
+    OverlayDeleted {
+        /// The id of the deleted overlay.
+        id: String,
     },
     /// A non-recoverable error occurred in the viewer.
     Error {
@@ -968,6 +993,195 @@ mod tests {
         let json = r#"{"type": "Close"}"#;
         let cmd: ViewerCommand = serde_json::from_str(json).unwrap();
         assert!(matches!(cmd, ViewerCommand::Close));
+    }
+
+    // --- SetDrawingMode ---
+
+    #[test]
+    fn command_set_drawing_mode_round_trip() {
+        let cmd = ViewerCommand::SetDrawingMode {
+            enabled: true,
+            style: OverlayStyle {
+                stroke_color: "#ff0000".into(),
+                fill_color: Some("rgba(255,0,0,0.2)".into()),
+                stroke_width: 2.0,
+            },
+            group: Some("annotations".into()),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetDrawingMode {
+                enabled,
+                style,
+                group,
+            } => {
+                assert!(enabled);
+                assert_eq!(style.stroke_color, "#ff0000");
+                assert_eq!(style.stroke_width, 2.0);
+                assert_eq!(group.as_deref(), Some("annotations"));
+            }
+            other => panic!("expected SetDrawingMode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_drawing_mode_has_type_tag() {
+        let cmd = ViewerCommand::SetDrawingMode {
+            enabled: false,
+            style: OverlayStyle {
+                stroke_color: "#000".into(),
+                fill_color: None,
+                stroke_width: 1.0,
+            },
+            group: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "SetDrawingMode",
+            "SetDrawingMode must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_set_drawing_mode_disabled_no_group() {
+        let cmd = ViewerCommand::SetDrawingMode {
+            enabled: false,
+            style: OverlayStyle {
+                stroke_color: "#000".into(),
+                fill_color: None,
+                stroke_width: 1.0,
+            },
+            group: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetDrawingMode { enabled, group, .. } => {
+                assert!(!enabled);
+                assert_eq!(group, None);
+            }
+            other => panic!("expected SetDrawingMode, got {other:?}"),
+        }
+    }
+
+    // --- OverlayCreated ---
+
+    #[test]
+    fn event_overlay_created_round_trip() {
+        let event = ViewerEvent::OverlayCreated {
+            id: "user-drawn-1".into(),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.1,
+                    y: 0.2,
+                    w: 0.3,
+                    h: 0.4,
+                },
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::OverlayCreated { id, geometry } => {
+                assert_eq!(id, "user-drawn-1");
+                match geometry {
+                    OverlayGeometry::Rect { region } => {
+                        assert_eq!(region.x, 0.1);
+                        assert_eq!(region.w, 0.3);
+                    }
+                    other => panic!("expected Rect geometry, got {other:?}"),
+                }
+            }
+            other => panic!("expected OverlayCreated, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_overlay_created_has_type_tag() {
+        let event = ViewerEvent::OverlayCreated {
+            id: "test".into(),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "OverlayCreated",
+            "OverlayCreated must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_overlay_created_from_handcrafted_json() {
+        let json = r#"{
+            "type": "OverlayCreated",
+            "id": "user-drawn-5",
+            "geometry": {
+                "type": "Rect",
+                "region": {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}
+            }
+        }"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::OverlayCreated { id, geometry } => {
+                assert_eq!(id, "user-drawn-5");
+                match geometry {
+                    OverlayGeometry::Rect { region } => {
+                        assert_eq!(region.x, 0.1);
+                    }
+                    other => panic!("expected Rect, got {other:?}"),
+                }
+            }
+            other => panic!("expected OverlayCreated, got {other:?}"),
+        }
+    }
+
+    // --- OverlayDeleted ---
+
+    #[test]
+    fn event_overlay_deleted_round_trip() {
+        let event = ViewerEvent::OverlayDeleted {
+            id: "user-drawn-3".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::OverlayDeleted { id } => {
+                assert_eq!(id, "user-drawn-3");
+            }
+            other => panic!("expected OverlayDeleted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_overlay_deleted_has_type_tag() {
+        let event = ViewerEvent::OverlayDeleted { id: "test".into() };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "OverlayDeleted",
+            "OverlayDeleted must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_overlay_deleted_from_handcrafted_json() {
+        let json = r#"{"type": "OverlayDeleted", "id": "annot-99"}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::OverlayDeleted { id } => {
+                assert_eq!(id, "annot-99");
+            }
+            other => panic!("expected OverlayDeleted, got {other:?}"),
+        }
     }
 }
 
