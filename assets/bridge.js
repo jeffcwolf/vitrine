@@ -624,6 +624,7 @@ function setupInteractionHandlers() {
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "auto";
                 }
+                event.preventDefaultAction = true;
                 return;
             }
 
@@ -635,6 +636,7 @@ function setupInteractionHandlers() {
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "auto";
                 }
+                event.preventDefaultAction = true;
             }
         },
         moveHandler: function (event) {
@@ -1031,24 +1033,26 @@ function highlightRegion(command) {
  * Enable or disable drawing mode.
  * @param {Object} command - {enabled, style, group}
  */
-function setDrawingMode(command) {
-    _drawingMode = command.enabled;
-    _drawingStyle = command.style || { stroke_color: "#ff0000", stroke_width: 2 };
-    _drawingGroup = command.group || null;
-
-    var container = document.getElementById("osd-container");
-    if (container) {
-        container.style.cursor = _drawingMode ? "crosshair" : "default";
-    }
-
-    // Cancel any in-progress drawing if mode is turned off.
-    if (!_drawingMode) {
-        _isDrawing = false;
-        _drawStart = null;
-        _drawCurrent = null;
-        redrawOverlays();
-    }
-}
+ function setDrawingMode(command) {
+     _drawingMode = command.enabled;
+     _drawingStyle = command.style || { stroke_color: "#ff0000", stroke_width: 2 };
+     _drawingGroup = command.group || null;
+     var container = document.getElementById("osd-container");
+     if (container) {
+         container.style.cursor = _drawingMode ? "crosshair" : "default";
+     }
+     // Disable OSD pan/zoom when drawing, re-enable when not
+     if (window.vitrineViewer) {
+         window.vitrineViewer.setMouseNavEnabled(!_drawingMode);
+     }
+     // Cancel any in-progress drawing if mode is turned off.
+     if (!_drawingMode) {
+         _isDrawing = false;
+         _drawStart = null;
+         _drawCurrent = null;
+         redrawOverlays();
+     }
+ }
 
 /**
  * Draw the in-progress drawing preview rectangle.
