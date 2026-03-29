@@ -8,6 +8,8 @@
 //! See `ARCHITECTURE.md` §vitrine-server and ADR-007 for the localhost-only
 //! binding rationale.
 
+pub mod pdf;
+
 use std::path::PathBuf;
 
 use axum::extract::{Path, State};
@@ -58,6 +60,24 @@ pub enum ServerError {
     /// Failed to bind to a local port on 127.0.0.1.
     #[error("failed to bind to 127.0.0.1: {0}")]
     Bind(std::io::Error),
+
+    /// A PDF page could not be rasterized.
+    #[error("PDF rasterization failed for {path} page {page}: {message}")]
+    PdfRasterization {
+        /// Path to the PDF file.
+        path: PathBuf,
+        /// The page number that failed.
+        page: u32,
+        /// Human-readable error description.
+        message: String,
+    },
+
+    /// The requested PDF file was not found in the image directory.
+    #[error("PDF not found: {filename}")]
+    PdfNotFound {
+        /// The requested filename.
+        filename: String,
+    },
 }
 
 // --- Embedded assets ---
@@ -191,6 +211,11 @@ fn mime_for_extension(ext: &str) -> &'static str {
     }
 }
 
+/// Returns `true` if the filename contains path traversal characters (`..` or `/`).
+fn contains_path_traversal(filename: &str) -> bool {
+    filename.contains("..") || filename.contains('/')
+}
+
 /// Handler for `GET /raw/{filename}`.
 ///
 /// Serves a file from the configured image directory. Rejects any filename
@@ -199,8 +224,7 @@ async fn serve_raw_file(
     State(image_directory): State<PathBuf>,
     Path(filename): Path<String>,
 ) -> impl IntoResponse {
-    let has_traversal = filename.contains("..") || filename.contains('/');
-    if has_traversal {
+    if contains_path_traversal(&filename) {
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     }
 
@@ -222,6 +246,107 @@ async fn serve_raw_file(
     }
 }
 
+/// Response body for the `/pdf/{filename}/info` endpoint.
+#[derive(serde::Serialize)]
+struct PdfInfoResponse {
+    page_count: u32,
+    has_text: bool,
+}
+
+/// Handler for `GET /pdf/{filename}/info`.
+///
+/// Returns JSON metadata about a PDF file: page count and whether it
+/// contains extractable text (born-digital heuristic).
+async fn serve_pdf_info(
+    State(image_directory): State<PathBuf>,
+    Path(filename): Path<String>,
+) -> impl IntoResponse {
+    if contains_path_traversal(&filename) {
+        return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
+    }
+
+    let file_path = image_directory.join(&filename);
+    if !file_path.exists() {
+        return (StatusCode::NOT_FOUND, "PDF not found").into_response();
+    }
+
+    // Rasterization is CPU-bound — run on a blocking thread to avoid
+    // starving the async runtime.
+    let result = tokio::task::spawn_blocking(move || pdf::pdf_info(&file_path)).await;
+
+    match result {
+        Ok(Ok(info)) => {
+            let body = PdfInfoResponse {
+                page_count: info.page_count,
+                has_text: info.has_text,
+            };
+            axum::Json(body).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task join error: {e}"),
+        )
+            .into_response(),
+    }
+}
+
+/// Handler for `GET /pdf/{filename}/page/{page_number}`.
+///
+/// Rasterizes a single PDF page to PNG and returns it with the appropriate
+/// content type. Accepts an optional `?dpi=N` query parameter (default 300).
+async fn serve_pdf_page(
+    State(image_directory): State<PathBuf>,
+    Path((filename, page_number)): Path<(String, u32)>,
+    query: axum::extract::Query<PdfPageQuery>,
+) -> impl IntoResponse {
+    if contains_path_traversal(&filename) {
+        return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
+    }
+
+    let file_path = image_directory.join(&filename);
+    if !file_path.exists() {
+        return (StatusCode::NOT_FOUND, "PDF not found").into_response();
+    }
+
+    let dpi = query.dpi.unwrap_or(300);
+
+    // Rasterization is CPU-bound — run on a blocking thread.
+    let result =
+        tokio::task::spawn_blocking(move || pdf::rasterize_page(&file_path, page_number, dpi))
+            .await;
+
+    match result {
+        Ok(Ok(page)) => {
+            let mut response = (StatusCode::OK, page.png_data).into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            response
+        }
+        Ok(Err(e)) => {
+            let status = if e.to_string().contains("out of range") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, e.to_string()).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task join error: {e}"),
+        )
+            .into_response(),
+    }
+}
+
+/// Query parameters for the PDF page rasterization endpoint.
+#[derive(serde::Deserialize)]
+struct PdfPageQuery {
+    /// Rasterization DPI (default 300).
+    dpi: Option<u32>,
+}
+
 /// Start the local HTTP server on `127.0.0.1:0`.
 ///
 /// Binds to an OS-assigned port and begins accepting requests on a
@@ -237,6 +362,11 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
     let app = axum::Router::new()
         .route("/health", axum::routing::get(|| async { "ok" }))
         .route("/raw/{filename}", axum::routing::get(serve_raw_file))
+        .route("/pdf/{filename}/info", axum::routing::get(serve_pdf_info))
+        .route(
+            "/pdf/{filename}/page/{page_number}",
+            axum::routing::get(serve_pdf_page),
+        )
         .route("/assets/{*path}", axum::routing::get(serve_embedded_asset))
         .with_state(config.image_directory);
 
@@ -597,6 +727,124 @@ mod tests {
         );
         let body = response.text().await.expect("body should be text");
         assert!(!body.is_empty(), "PDF.js worker should not be empty");
+
+        handle.shutdown().await;
+    }
+
+    /// Create a temporary directory with a text-bearing test PDF.
+    fn create_test_pdf_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("should create temp dir");
+        let pdf = b"%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>endobj
+4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+5 0 obj<</Length 44>>stream
+BT /F1 24 Tf 100 700 Td (Hello World) Tj ET
+endstream endobj
+xref
+0 6
+0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000266 00000 n \n0000000340 00000 n \ntrailer<</Size 6/Root 1 0 R>>
+startxref
+434
+%%EOF";
+        std::fs::write(dir.path().join("test.pdf"), pdf).expect("should write test PDF");
+        dir
+    }
+
+    #[tokio::test]
+    async fn pdf_info_endpoint_returns_json() {
+        let test_dir = create_test_pdf_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!("http://127.0.0.1:{}/pdf/test.pdf/info", handle.port());
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.expect("body should be JSON");
+        assert_eq!(body["page_count"], 1, "should report 1 page");
+        assert!(
+            body["has_text"].is_boolean(),
+            "has_text should be a boolean"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pdf_page_endpoint_returns_png() {
+        let test_dir = create_test_pdf_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/pdf/test.pdf/page/0?dpi=72",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers().get("content-type").unwrap(), "image/png");
+        let body = response.bytes().await.expect("body should be bytes");
+        assert_eq!(
+            &body[..4],
+            &[0x89, 0x50, 0x4E, 0x47],
+            "response should be a valid PNG (magic bytes)"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pdf_page_endpoint_returns_404_for_missing_file() {
+        let test_dir = create_test_pdf_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/pdf/nonexistent.pdf/page/0",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pdf_page_endpoint_rejects_path_traversal() {
+        let test_dir = create_test_pdf_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/pdf/..%2F..%2Fetc%2Fpasswd/page/0",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pdf_info_endpoint_rejects_path_traversal() {
+        let test_dir = create_test_pdf_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!("http://127.0.0.1:{}/pdf/..%2Ftest.pdf/info", handle.port());
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 400);
 
         handle.shutdown().await;
     }

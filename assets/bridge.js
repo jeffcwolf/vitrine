@@ -18,7 +18,7 @@
 // Rendering mode
 // ---------------------------------------------------------------------------
 
-/** @type {string|null} Current rendering mode: "image", "pdf-interactive", or null. */
+/** @type {string|null} Current rendering mode: "image", "pdf-interactive", "pdf-rasterized", or null. */
 var _currentMode = null;
 
 // ---------------------------------------------------------------------------
@@ -41,6 +41,12 @@ var _pdfCurrentPage = 0;
 
 /** @type {number} Total page count in the loaded PDF. */
 var _pdfPageCount = 0;
+
+/** @type {string|null} Filename of the currently loaded PDF (for rasterized mode URL construction). */
+var _pdfFilename = null;
+
+/** @type {boolean} Whether the loaded PDF has extractable text (from /pdf/info endpoint). */
+var _pdfHasText = false;
 
 // ---------------------------------------------------------------------------
 // Overlay storage
@@ -1176,6 +1182,8 @@ function switchToImageMode() {
     }
     _pdfCurrentPage = 0;
     _pdfPageCount = 0;
+    _pdfFilename = null;
+    _pdfHasText = false;
 }
 
 /**
@@ -1195,25 +1203,36 @@ function switchToPdfMode() {
 // ---------------------------------------------------------------------------
 
 /**
- * Load a PDF document in interactive mode.
+ * Load a PDF document, dispatching to interactive or rasterized mode.
+ *
+ * TODO: Auto-detection — if mode is not specified, fetch /pdf/{filename}/info
+ * and use has_text to choose: true → interactive, false → rasterized.
+ * For v1, mode must be explicitly specified in the command.
+ *
  * @param {Object} command - The full LoadPdf command object.
  */
 function loadPdf(command) {
-    if (typeof pdfjsLib === "undefined") {
-        sendEvent({ type: "Error", message: "PDF.js library not loaded" });
-        return;
-    }
-
     var filePath = command.path;
     if (!filePath) {
         sendEvent({ type: "Error", message: "LoadPdf command missing path" });
         return;
     }
 
-    // Only interactive mode is supported in this session.
     var mode = command.mode;
     if (mode && mode.type === "Rasterized") {
-        sendEvent({ type: "Error", message: "Rasterized PDF mode not yet implemented" });
+        loadPdfRasterized(command);
+    } else {
+        loadPdfInteractive(command);
+    }
+}
+
+/**
+ * Load a PDF document in interactive mode (PDF.js).
+ * @param {Object} command - The full LoadPdf command object.
+ */
+function loadPdfInteractive(command) {
+    if (typeof pdfjsLib === "undefined") {
+        sendEvent({ type: "Error", message: "PDF.js library not loaded" });
         return;
     }
 
@@ -1223,10 +1242,8 @@ function loadPdf(command) {
     if (statusEl) statusEl.textContent = "PDF: loading...";
 
     // Extract filename from path (handle both / and \ separators).
-    var parts = filePath.split("/");
-    var filename = parts[parts.length - 1];
-    parts = filename.split("\\");
-    filename = parts[parts.length - 1];
+    var filename = extractFilename(command.path);
+    _pdfFilename = filename;
 
     var pdfUrl = "/raw/" + encodeURIComponent(filename);
     var initialPage = (command.initial_page != null) ? command.initial_page : 0;
@@ -1241,6 +1258,7 @@ function loadPdf(command) {
                 return page.getTextContent();
             }).then(function (textContent) {
                 var hasText = textContent.items.length > 0;
+                _pdfHasText = hasText;
                 sendEvent({
                     type: "PdfLoaded",
                     page_count: _pdfPageCount,
@@ -1251,7 +1269,108 @@ function loadPdf(command) {
         }).catch(function (err) {
             sendEvent({ type: "Error", message: "Failed to load PDF: " + err.message });
         });
+}
+
+/**
+ * Load a PDF in rasterized mode: fetch metadata from the server, then
+ * display the first page as an image through OpenSeadragon.
+ * @param {Object} command - The full LoadPdf command object.
+ */
+function loadPdfRasterized(command) {
+    var filename = extractFilename(command.path);
+    _pdfFilename = filename;
+
+    // Show OSD container, hide PDF.js container.
+    switchToImageMode();
+    _currentMode = "pdf-rasterized";
+
+    var statusEl = document.getElementById("status");
+    if (statusEl) statusEl.textContent = "PDF (rasterized): loading...";
+
+    var initialPage = (command.initial_page != null) ? command.initial_page : 0;
+
+    fetch("/pdf/" + encodeURIComponent(filename) + "/info")
+        .then(function (r) {
+            if (!r.ok) throw new Error("PDF info request failed: " + r.status);
+            return r.json();
+        })
+        .then(function (info) {
+            _pdfPageCount = info.page_count;
+            _pdfHasText = info.has_text;
+            _pdfCurrentPage = initialPage;
+            sendEvent({
+                type: "PdfLoaded",
+                page_count: info.page_count,
+                has_text: info.has_text
+            });
+            loadRasterizedPage(_pdfCurrentPage);
+        })
+        .catch(function (err) {
+            sendEvent({ type: "Error", message: "Failed to load PDF info: " + err.message });
+        });
+}
+
+/**
+ * Load a rasterized PDF page into OpenSeadragon as a simple image.
+ * Overlays work automatically since the page is displayed as an image.
+ * @param {number} pageNum - 0-indexed page number.
+ */
+function loadRasterizedPage(pageNum) {
+    if (pageNum < 0 || pageNum >= _pdfPageCount) {
+        sendEvent({
+            type: "Error",
+            message: "Page " + pageNum + " out of range (0-" + (_pdfPageCount - 1) + ")"
+        });
+        return;
     }
+
+    _pdfCurrentPage = pageNum;
+
+    // Clear page-specific overlays when navigating.
+    window._overlays = [];
+
+    // Create the OSD viewer if it does not exist.
+    if (!window.vitrineViewer) {
+        window.vitrineViewer = OpenSeadragon({
+            id: "osd-container",
+            prefixUrl: "/assets/openseadragon/images/",
+            showNavigationControl: true,
+            crossOriginPolicy: "Anonymous"
+        });
+        setupOverlayCanvas();
+        attachViewerEventListeners();
+    }
+
+    var imageUrl = "/pdf/" + encodeURIComponent(_pdfFilename) + "/page/" + pageNum;
+
+    window.vitrineViewer.open({
+        type: "image",
+        url: imageUrl
+    });
+
+    sendEvent({
+        type: "PdfPageChanged",
+        page: pageNum,
+        total_pages: _pdfPageCount
+    });
+
+    var statusEl = document.getElementById("status");
+    if (statusEl) {
+        statusEl.textContent = "PDF page " + (pageNum + 1) + " of " + _pdfPageCount + " (rasterized)";
+    }
+}
+
+/**
+ * Extract the filename from a file path (handles both / and \ separators).
+ * @param {string} filePath
+ * @returns {string}
+ */
+function extractFilename(filePath) {
+    var parts = filePath.split("/");
+    var filename = parts[parts.length - 1];
+    parts = filename.split("\\");
+    return parts[parts.length - 1];
+}
 
 /**
  * Render a single PDF page into the pdf-container.
@@ -1409,11 +1528,13 @@ function detectTextSelection(pageNum) {
  * @param {number} page - 0-indexed page number.
  */
 function pdfGotoPage(page) {
-    if (_currentMode !== "pdf-interactive") {
-        sendEvent({ type: "Error", message: "PdfGotoPage: not in PDF interactive mode" });
-        return;
+    if (_currentMode === "pdf-rasterized") {
+        loadRasterizedPage(page);
+    } else if (_currentMode === "pdf-interactive") {
+        renderPdfPage(page);
+    } else {
+        sendEvent({ type: "Error", message: "PdfGotoPage: not in a PDF mode" });
     }
-    renderPdfPage(page);
 }
 
 /**
@@ -1476,30 +1597,32 @@ function pdfSearch(query, highlightAll) {
  */
 function setupPdfKeyboardNavigation() {
     document.addEventListener("keydown", function (event) {
-        if (_currentMode !== "pdf-interactive" || !_pdfDoc) return;
+        var isInteractive = _currentMode === "pdf-interactive" && _pdfDoc;
+        var isRasterized = _currentMode === "pdf-rasterized" && _pdfPageCount > 0;
+        if (!isInteractive && !isRasterized) return;
 
         switch (event.key) {
             case "ArrowRight":
             case "PageDown":
                 event.preventDefault();
                 if (_pdfCurrentPage < _pdfPageCount - 1) {
-                    renderPdfPage(_pdfCurrentPage + 1);
+                    pdfGotoPage(_pdfCurrentPage + 1);
                 }
                 break;
             case "ArrowLeft":
             case "PageUp":
                 event.preventDefault();
                 if (_pdfCurrentPage > 0) {
-                    renderPdfPage(_pdfCurrentPage - 1);
+                    pdfGotoPage(_pdfCurrentPage - 1);
                 }
                 break;
             case "Home":
                 event.preventDefault();
-                renderPdfPage(0);
+                pdfGotoPage(0);
                 break;
             case "End":
                 event.preventDefault();
-                renderPdfPage(_pdfPageCount - 1);
+                pdfGotoPage(_pdfPageCount - 1);
                 break;
         }
     });
