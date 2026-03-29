@@ -549,10 +549,7 @@ mod tests {
             image_directory: test_dir.path().to_path_buf(),
         };
         let handle = start(config).await.expect("server should start");
-        let url = format!(
-            "http://127.0.0.1:{}/assets/pdfjs/pdf.min.js",
-            handle.port()
-        );
+        let url = format!("http://127.0.0.1:{}/assets/pdfjs/pdf.min.js", handle.port());
 
         let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 200);
