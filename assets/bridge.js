@@ -781,6 +781,7 @@ function handleCommand(commandJson) {
                 break;
 
             case "LoadPdf":
+                console.log("LoadPdf command:", JSON.stringify(commandJson));
                 loadPdf(commandJson);
                 break;
 
@@ -1277,11 +1278,14 @@ function loadPdfInteractive(command) {
  * @param {Object} command - The full LoadPdf command object.
  */
 function loadPdfRasterized(command) {
+    // console.log("rasterized command:", JSON.stringify(command));
+    // console.log("command.path:", command.path);
     var filename = extractFilename(command.path);
-    _pdfFilename = filename;
-
+   
     // Show OSD container, hide PDF.js container.
     switchToImageMode();
+    _pdfFilename = filename;
+    // console.log("extracted filename:", filename);
     _currentMode = "pdf-rasterized";
 
     var statusEl = document.getElementById("status");

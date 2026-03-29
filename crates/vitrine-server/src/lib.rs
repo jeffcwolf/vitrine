@@ -309,7 +309,7 @@ async fn serve_pdf_page(
         return (StatusCode::NOT_FOUND, "PDF not found").into_response();
     }
 
-    let dpi = query.dpi.unwrap_or(300);
+    let dpi = query.dpi.unwrap_or(150);
 
     // Rasterization is CPU-bound — run on a blocking thread.
     let result =
