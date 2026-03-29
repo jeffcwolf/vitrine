@@ -1231,28 +1231,27 @@ function loadPdf(command) {
     var pdfUrl = "/raw/" + encodeURIComponent(filename);
     var initialPage = (command.initial_page != null) ? command.initial_page : 0;
 
-    pdfjsLib.getDocument(pdfUrl).promise.then(function (doc) {
-        _pdfDoc = doc;
-        _pdfPageCount = doc.numPages;
-
-        // Check for text content on the first page (heuristic for has_text).
-        return doc.getPage(1).then(function (page) {
-            return page.getTextContent();
-        }).then(function (textContent) {
-            var hasText = textContent.items.length > 0;
-            sendEvent({
-                type: "PdfLoaded",
-                page_count: _pdfPageCount,
-                has_text: hasText
+    fetch(pdfUrl)
+        .then(function(response) { return response.arrayBuffer(); })
+        .then(function(data) { return pdfjsLib.getDocument({ data: data }).promise; })
+        .then(function (doc) {
+            _pdfDoc = doc;
+            _pdfPageCount = doc.numPages;
+            return doc.getPage(1).then(function (page) {
+                return page.getTextContent();
+            }).then(function (textContent) {
+                var hasText = textContent.items.length > 0;
+                sendEvent({
+                    type: "PdfLoaded",
+                    page_count: _pdfPageCount,
+                    has_text: hasText
+                });
+                renderPdfPage(initialPage);
             });
-
-            // Render the initial page.
-            renderPdfPage(initialPage);
+        }).catch(function (err) {
+            sendEvent({ type: "Error", message: "Failed to load PDF: " + err.message });
         });
-    }).catch(function (err) {
-        sendEvent({ type: "Error", message: "Failed to load PDF: " + err.message });
-    });
-}
+    }
 
 /**
  * Render a single PDF page into the pdf-container.

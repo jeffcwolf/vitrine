@@ -15,7 +15,11 @@
     </div>
     <div id="status">Waiting for content...</div>
     <script src="/assets/openseadragon/openseadragon.min.js"></script>
-    <script src="/assets/pdfjs/pdf.min.js"></script>
+    <script type="module">
+      import * as pdfjsLib from '/assets/pdfjs/pdf.min.js';
+      window.pdfjsLib = pdfjsLib;
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/assets/pdfjs/pdf.worker.min.js';
+    </script>
     <script src="/assets/bridge.js"></script>
 </body>
 </html>
