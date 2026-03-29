@@ -16,3 +16,12 @@ RED   event_overlay_created_has_type_tag — expected: compile error
 RED   event_overlay_deleted_round_trip — expected: compile error
 RED   event_overlay_deleted_from_handcrafted_json — expected: compile error
 GREEN All 9 new tests pass (54 total) — SetDrawingMode, OverlayCreated, OverlayDeleted variants added
+DECISION  Drawing mode state: _drawingMode, _drawingStyle, _drawingGroup, _drawingCounter,
+          _isDrawing, _drawStart, _drawCurrent — module-level vars matching region selection pattern
+DECISION  Drawing gestures: non-shift press in drawing mode starts draw; shift+drag always does
+          region selection regardless of drawing mode — preserves existing behavior
+DECISION  Right-click deletion: hit-tests all overlays (not just interactive ones) since
+          user-drawn overlays are always interactive but existing programmatic overlays may not be.
+          Changed to hit-test all for deletion — users should be able to delete any visible overlay.
+DECISION  Delete key: tracks _selectedOverlayId via OverlayClicked, Delete/Backspace removes it.
+          _selectedOverlayId reset on click-miss and after deletion.
