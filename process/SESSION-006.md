@@ -39,3 +39,7 @@ GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc -p vitrine-types -p vitrine-serve
 GATE  livery/bin/refactor-check — PASS
 GATE  livery/bin/commit-check — WARN (5 pre-session commits lack format, all 5 session commits pass)
 GATE  scripts/validate.sh — BLOCKED (webkit2gtk not available in CI, known from Sessions 3–5b)
+GATE  livery/bin/prism check . --strict — FAIL (pre-existing: overlay_demo complexity,
+      shallow module vitrine-types per ADR-001, no integration tests)
+GATE  livery/bin/prism check . --config graduated — 1 FAIL (shallow module, pre-existing ADR-001)
+      No regressions from Session 6 changes.
