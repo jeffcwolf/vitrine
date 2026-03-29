@@ -1,0 +1,267 @@
+//! Basic viewer test app — validates the full Vitrine integration loop.
+//!
+//! Iced app → ViewerManager → viewer window → overlays → events → back to Iced.
+//!
+//! Run with:
+//!
+//! ```sh
+//! cargo run -p vitrine --example basic_viewer
+//! ```
+//!
+//! Then enter an image file path and click **Open Viewer**.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iced::widget::{button, column, row, scrollable, text, text_input};
+use iced::{Element, Subscription, Task};
+
+use vitrine::{
+    ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ServerConfig, ViewerCommand,
+    ViewerConfig, ViewerId, ViewerManager,
+};
+
+fn main() -> iced::Result {
+    iced::application("Vitrine Basic Viewer", App::update, App::view)
+        .subscription(App::subscription)
+        .run_with(App::new)
+}
+
+struct App {
+    manager: Option<ViewerManager>,
+    viewer_id: Option<ViewerId>,
+    image_path: String,
+    event_log: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    OpenViewer,
+    CloseViewer,
+    AddTestOverlays,
+    ClearOverlays,
+    NavigateToCenter,
+    ImagePathChanged(String),
+    Tick,
+}
+
+impl App {
+    fn new() -> (Self, Task<Message>) {
+        let app = Self {
+            manager: None,
+            viewer_id: None,
+            image_path: String::new(),
+            event_log: Vec::new(),
+        };
+        (app, Task::none())
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::ImagePathChanged(path) => {
+                self.image_path = path;
+            }
+            Message::OpenViewer => self.open_viewer(),
+            Message::CloseViewer => self.close_viewer(),
+            Message::AddTestOverlays => self.add_test_overlays(),
+            Message::ClearOverlays => {
+                self.send_to_viewer(ViewerCommand::ClearOverlays { group: None });
+                self.event_log.push("Cleared all overlays".into());
+            }
+            Message::NavigateToCenter => {
+                self.send_to_viewer(ViewerCommand::NavigateTo {
+                    region: Region {
+                        x: 0.25,
+                        y: 0.25,
+                        w: 0.5,
+                        h: 0.5,
+                    },
+                    zoom: None,
+                });
+                self.event_log.push("Navigated to center region".into());
+            }
+            Message::Tick => {
+                if let Some(mgr) = &self.manager {
+                    for (id, event) in mgr.poll_events() {
+                        self.event_log.push(format!("[{id:?}] {event:?}"));
+                    }
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn view(&self) -> Element<Message> {
+        let input =
+            text_input("Image file path...", &self.image_path).on_input(Message::ImagePathChanged);
+
+        let buttons = row![
+            button("Open Viewer").on_press(Message::OpenViewer),
+            button("Add Overlays").on_press(Message::AddTestOverlays),
+            button("Clear").on_press(Message::ClearOverlays),
+            button("Navigate").on_press(Message::NavigateToCenter),
+            button("Close").on_press(Message::CloseViewer),
+        ]
+        .spacing(10);
+
+        let log_entries: Vec<Element<Message>> = self
+            .event_log
+            .iter()
+            .map(|entry| text(entry).size(12).into())
+            .collect();
+
+        let log_content = if log_entries.is_empty() {
+            column![text("No events yet").size(12)]
+        } else {
+            column(log_entries).spacing(2)
+        };
+
+        let log = scrollable(log_content).height(iced::Length::Fill);
+
+        column![input, buttons, log].spacing(10).padding(20).into()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick)
+    }
+
+    // --- Private helpers ---
+
+    fn open_viewer(&mut self) {
+        // Create the manager on first use, pointing the server at the
+        // parent directory of the image file.
+        if self.manager.is_none() {
+            let image_dir = std::path::Path::new(&self.image_path)
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf();
+
+            match ViewerManager::new(ServerConfig {
+                image_directory: image_dir,
+            }) {
+                Ok(mgr) => {
+                    self.event_log
+                        .push(format!("Server started on port {}", mgr.server_port()));
+                    self.manager = Some(mgr);
+                }
+                Err(e) => {
+                    self.event_log.push(format!("Manager error: {e}"));
+                    return;
+                }
+            }
+        }
+
+        let Some(mgr) = self.manager.as_mut() else {
+            return;
+        };
+
+        match mgr.open(ViewerConfig::default()) {
+            Ok(id) => {
+                self.viewer_id = Some(id);
+                self.event_log.push(format!("Opened viewer {id:?}"));
+
+                // Send LoadImage with the filename (served via /raw/{filename})
+                let filename = std::path::Path::new(&self.image_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                let source = ImageSource::LocalDirect {
+                    file_path: PathBuf::from(filename),
+                };
+                if let Err(e) = mgr.send(id, ViewerCommand::LoadImage { source }) {
+                    self.event_log.push(format!("LoadImage error: {e}"));
+                }
+            }
+            Err(e) => {
+                self.event_log.push(format!("Open error: {e}"));
+            }
+        }
+    }
+
+    fn close_viewer(&mut self) {
+        let Some(id) = self.viewer_id.take() else {
+            return;
+        };
+        let Some(mgr) = self.manager.as_mut() else {
+            return;
+        };
+        match mgr.close(id) {
+            Ok(()) => self.event_log.push(format!("Closed viewer {id:?}")),
+            Err(e) => self.event_log.push(format!("Close error: {e}")),
+        }
+    }
+
+    fn add_test_overlays(&mut self) {
+        // Red rectangle
+        self.send_to_viewer(ViewerCommand::AddOverlay(Overlay {
+            id: "rect-1".into(),
+            group: Some("test".into()),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.2,
+                    h: 0.2,
+                },
+            },
+            style: OverlayStyle {
+                stroke_color: "#ff0000".into(),
+                fill_color: Some("rgba(255,0,0,0.2)".into()),
+                stroke_width: 2.0,
+            },
+            label: Some("Red Rect".into()),
+            data: Some(serde_json::json!({"note": "test rectangle"})),
+            interactive: true,
+        }));
+
+        // Blue circle
+        self.send_to_viewer(ViewerCommand::AddOverlay(Overlay {
+            id: "circle-1".into(),
+            group: Some("test".into()),
+            geometry: OverlayGeometry::Circle {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.1,
+            },
+            style: OverlayStyle {
+                stroke_color: "#0000ff".into(),
+                fill_color: Some("rgba(0,0,255,0.2)".into()),
+                stroke_width: 2.0,
+            },
+            label: Some("Blue Circle".into()),
+            data: None,
+            interactive: true,
+        }));
+
+        // Green interactive polygon (triangle)
+        self.send_to_viewer(ViewerCommand::AddOverlay(Overlay {
+            id: "poly-1".into(),
+            group: Some("test".into()),
+            geometry: OverlayGeometry::Polygon {
+                points: vec![(0.7, 0.2), (0.9, 0.2), (0.8, 0.4)],
+            },
+            style: OverlayStyle {
+                stroke_color: "#00ff00".into(),
+                fill_color: Some("rgba(0,255,0,0.2)".into()),
+                stroke_width: 2.0,
+            },
+            label: Some("Green Triangle".into()),
+            data: Some(serde_json::json!({"shape": "triangle"})),
+            interactive: true,
+        }));
+
+        self.event_log.push("Added 3 test overlays".into());
+    }
+
+    fn send_to_viewer(&self, command: ViewerCommand) {
+        if let (Some(mgr), Some(id)) = (&self.manager, self.viewer_id) {
+            if let Err(e) = mgr.send(id, command) {
+                // Cannot push to event_log from &self — errors are silent here.
+                // In a real app, return a Task that sends an error message.
+                eprintln!("Command error: {e}");
+            }
+        }
+    }
+}
