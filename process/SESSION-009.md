@@ -66,3 +66,9 @@ DECISION  bridge.js: _serverPort extracted from window.location.port.
           LocalTiled: register → open info.json URL in OSD.
           loadRasterizedPage: register pdf_page → open info.json URL in OSD.
           DPI default restored to 300 (tile serving makes this fast).
+REFACTOR Pass 1 (Ousterhout): iiif.rs is a deep module — hides 7+ concerns.
+         No Red Flags found. No pass-through methods. No repeated logic.
+REFACTOR Pass 2 (ARC names): All new names pass misunderstanding test.
+         No banned words. TileRegistry justified as domain pattern name.
+REFACTOR Pass 3 (ARC expression): Guard clauses throughout. No restating
+         comments. Max nesting 2. Each function does one thing.

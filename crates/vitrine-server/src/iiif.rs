@@ -672,6 +672,11 @@ mod tests {
     #[test]
     fn read_image_dimensions_returns_error_for_missing_file() {
         let result = read_image_dimensions(Path::new("/tmp/nonexistent_image.png"));
-        assert!(result.is_err());
+        match result {
+            Err(ServerError::ImageDecode { path, .. }) => {
+                assert_eq!(path, PathBuf::from("/tmp/nonexistent_image.png"));
+            }
+            other => panic!("expected ImageDecode error, got: {other:?}"),
+        }
     }
 }
