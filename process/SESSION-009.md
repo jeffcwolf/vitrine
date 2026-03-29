@@ -72,3 +72,11 @@ REFACTOR Pass 2 (ARC names): All new names pass misunderstanding test.
          No banned words. TileRegistry justified as domain pattern name.
 REFACTOR Pass 3 (ARC expression): Guard clauses throughout. No restating
          comments. Max nesting 2. Each function does one thing.
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-server -p vitrine-types -- -D warnings — PASS
+GATE  cargo test -p vitrine-server -p vitrine-types — PASS (131 tests: 64 server + 67 types)
+GATE  RUSTDOCFLAGS cargo doc -p vitrine-server -p vitrine-types — PASS
+GATE  livery/bin/lint-rules — Check 4 (doc) pre-existing fail (webkit2gtk). All others PASS.
+GATE  livery/bin/refactor-check — PASS
+GATE  livery/bin/prism check — 5 FAIL (all pre-existing: overlay_demo complexity, shallow module, no integration tests)
+GATE  livery/bin/prism diff — +28 tests, +970 LOC, test ratio 3.1, doc coverage 93.3%
