@@ -53,3 +53,16 @@ RED   iiif_tile_endpoint_returns_jpeg — expected: 200 with JPEG content
 RED   iiif_register_endpoint_returns_identifier — expected: 200 with identifier
 RED   iiif_info_returns_404_for_unknown_identifier — expected: 404
 RED   iiif_tile_returns_cached_on_second_request — expected: cache file exists after first request
+GREEN iiif_register_endpoint_returns_identifier
+GREEN iiif_info_endpoint_returns_valid_json
+GREEN iiif_info_returns_404_for_unknown_identifier
+GREEN iiif_tile_endpoint_returns_jpeg
+GREEN iiif_tile_cached_on_second_request
+GREEN iiif_tile_returns_404_for_unknown_identifier
+GREEN iiif_tile_rejects_unsupported_rotation
+GREEN iiif_register_returns_404_for_missing_file
+DECISION  bridge.js: _serverPort extracted from window.location.port.
+          registerTileSource() POSTs to /iiif/register and returns identifier.
+          LocalTiled: register → open info.json URL in OSD.
+          loadRasterizedPage: register pdf_page → open info.json URL in OSD.
+          DPI default restored to 300 (tile serving makes this fast).

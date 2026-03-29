@@ -141,6 +141,45 @@ function sendEvent(event) {
 }
 
 // ---------------------------------------------------------------------------
+// Server port detection
+// ---------------------------------------------------------------------------
+
+/** @type {string} The server port, extracted from the page URL. */
+var _serverPort = window.location.port || "80";
+
+// ---------------------------------------------------------------------------
+// IIIF tile source registration
+// ---------------------------------------------------------------------------
+
+/**
+ * Register a tile source with the server and return its IIIF identifier.
+ * @param {Object} params - Registration parameters.
+ * @param {string} params.source_type - "image" or "pdf_page".
+ * @param {string} params.path - File path.
+ * @param {number} [params.page] - Page number (for pdf_page).
+ * @param {number} [params.dpi] - DPI (for pdf_page).
+ * @returns {Promise<string>} The IIIF identifier.
+ */
+function registerTileSource(params) {
+    return fetch("/iiif/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params)
+    })
+    .then(function (response) {
+        if (!response.ok) {
+            return response.text().then(function (text) {
+                throw new Error("Registration failed (" + response.status + "): " + text);
+            });
+        }
+        return response.json();
+    })
+    .then(function (data) {
+        return data.identifier;
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Coordinate conversion (ADR-004)
 //
 // Normalized (0.0-1.0) uses independent axes: x spans image width, y spans
@@ -894,7 +933,17 @@ function loadImage(command) {
             break;
 
         case "LocalTiled":
-            sendEvent({ type: "Error", message: "LocalTiled not yet implemented" });
+            if (statusEl) statusEl.textContent = "Tiled: registering...";
+            registerTileSource({ source_type: "image", path: source.file_path })
+                .then(function (identifier) {
+                    viewer.open(
+                        "http://127.0.0.1:" + _serverPort + "/iiif/" + identifier + "/info.json"
+                    );
+                    if (statusEl) statusEl.textContent = "Tiled: loading...";
+                })
+                .catch(function (err) {
+                    sendEvent({ type: "Error", message: "Failed to register tiled source: " + err.message });
+                });
             break;
 
         default:
@@ -1349,23 +1398,35 @@ function loadRasterizedPage(pageNum) {
         attachViewerEventListeners();
     }
 
-    var imageUrl = "/pdf/" + encodeURIComponent(_pdfFilename) + "/page/" + pageNum;
-
-    window.vitrineViewer.open({
-        type: "image",
-        url: imageUrl
-    });
-
-    sendEvent({
-        type: "PdfPageChanged",
-        page: pageNum,
-        total_pages: _pdfPageCount
-    });
-
     var statusEl = document.getElementById("status");
     if (statusEl) {
-        statusEl.textContent = "PDF page " + (pageNum + 1) + " of " + _pdfPageCount + " (rasterized)";
+        statusEl.textContent = "PDF page " + (pageNum + 1) + " of " + _pdfPageCount + " (registering tiles...)";
     }
+
+    // Register the PDF page as a tile source, then load via IIIF.
+    registerTileSource({
+        source_type: "pdf_page",
+        path: _pdfFilename,
+        page: pageNum,
+        dpi: 300
+    })
+    .then(function (identifier) {
+        var infoUrl = "http://127.0.0.1:" + _serverPort + "/iiif/" + identifier + "/info.json";
+        window.vitrineViewer.open(infoUrl);
+
+        sendEvent({
+            type: "PdfPageChanged",
+            page: pageNum,
+            total_pages: _pdfPageCount
+        });
+
+        if (statusEl) {
+            statusEl.textContent = "PDF page " + (pageNum + 1) + " of " + _pdfPageCount + " (rasterized, tiled)";
+        }
+    })
+    .catch(function (err) {
+        sendEvent({ type: "Error", message: "Failed to register PDF page tiles: " + err.message });
+    });
 }
 
 /**
