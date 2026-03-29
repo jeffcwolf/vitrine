@@ -107,6 +107,7 @@ pub enum ViewerCommand {
     ClearOverlays { group: Option<String> },
     NavigateTo { region: Region, zoom: Option<f64> },
     HighlightRegion { region: Region, color: String, duration_ms: Option<u64> },
+    SetDrawingMode { enabled: bool, style: OverlayStyle, group: Option<String> },
 }
 
 /// Events sent from a viewer window back to the Iced app.
@@ -116,7 +117,8 @@ pub enum ViewerEvent {
     OverlayClicked { id: String, data: Option<serde_json::Value> },
     RegionSelected { region: Region },
     ViewportChanged { bounds: Region, zoom: f64 },
-    AnnotationCreated { geometry: OverlayGeometry },
+    OverlayCreated { id: String, geometry: OverlayGeometry },
+    OverlayDeleted { id: String },
     PdfLoaded { page_count: u32, has_text: bool },
     PdfPageChanged { page: u32, total_pages: u32 },
     PdfTextSelected { text: String, page: u32, bounds: Region },
@@ -326,7 +328,7 @@ pub enum VitrineError {
 | Crate | Hides |
 |---|---|
 | vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol |
-| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems. The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
+| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems, drawing mode state machine (gesture tracking, minimum-size filtering, overlay creation, id generation), overlay deletion mechanics (right-click hit testing, keyboard shortcut handling, selected-overlay tracking). The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
 | vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing |
 | vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |
 
