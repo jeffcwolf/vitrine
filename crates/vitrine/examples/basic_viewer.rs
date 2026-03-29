@@ -153,6 +153,7 @@ impl App {
 
             match ViewerManager::new(ServerConfig {
                 image_directory: image_dir,
+                cache_dir: None,
             }) {
                 Ok(mgr) => {
                     self.event_log

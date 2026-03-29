@@ -5,9 +5,11 @@ edition = "2024"
 
 [dependencies]
 axum = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 mupdf = "0.6"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true }

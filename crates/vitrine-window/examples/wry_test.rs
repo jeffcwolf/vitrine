@@ -78,6 +78,7 @@ fn main() {
     let server_handle = rt.block_on(async {
         vitrine_server::start(vitrine_server::ServerConfig {
             image_directory: image_dir,
+            cache_dir: None,
         })
         .await
         .expect("failed to start server")

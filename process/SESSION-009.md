@@ -1,0 +1,55 @@
+READ livery/CLAUDE-base.md
+READ CLAUDE.md
+READ SPEC.md
+READ ARCHITECTURE.md
+READ SESSIONS.md (Sessions 7-8)
+READ crates/vitrine-server/src/lib.rs
+READ crates/vitrine-server/src/pdf.rs
+READ crates/vitrine-server/Cargo.toml
+READ assets/bridge.js
+DECISION  New module: iiif.rs — contains TileSource, TileRegistry, scale_factors(),
+          info_json generation, tile generation with disk cache, and in-memory
+          source image cache. Single deep module hides all IIIF complexity.
+DECISION  Identifier = first 16 hex chars of SHA-256(canonical input string).
+          For images: hash of canonical path. For PDF pages: hash of
+          "path:page:dpi". Short, URL-safe, collision-unlikely for desktop use.
+DECISION  Registration endpoint: POST /iiif/register with JSON body rather than
+          implicit registration. Cleaner separation — client registers, gets ID,
+          then uses ID for info.json. Bridge.js calls register before opening OSD.
+DECISION  In-memory source cache: std::sync::Mutex<HashMap<String, Arc<DynamicImage>>>
+          with capacity limit of 5. Simple LRU-by-insertion (clear oldest on overflow).
+          No external LRU crate dependency.
+RED   identifier_from_image_path_is_16_hex_chars — expected: 16-char hex string
+GREEN identifier_from_image_path_is_16_hex_chars
+GREEN identifier_is_deterministic
+GREEN identifier_differs_for_different_paths
+GREEN pdf_page_identifier_includes_page_and_dpi
+GREEN scale_factors_for_small_image
+GREEN scale_factors_for_medium_image
+GREEN scale_factors_for_large_image
+GREEN scale_factors_for_512x512_image
+GREEN scale_factors_for_513x513_image
+GREEN info_json_has_required_iiif_fields
+GREEN info_json_tiles_field_has_correct_structure
+GREEN parse_region_full
+GREEN parse_region_pixels
+GREEN parse_region_rejects_invalid
+GREEN parse_size_max
+GREEN parse_size_width
+GREEN parse_size_rejects_invalid
+GREEN generate_tile_full_max_returns_jpeg
+GREEN generate_tile_crops_and_resizes
+GREEN generate_tile_clamps_region_to_image_bounds
+GREEN tile_cache_path_has_expected_structure
+GREEN info_cache_path_has_expected_structure
+GREEN registry_register_image_returns_consistent_id
+GREEN registry_register_pdf_page_returns_consistent_id
+GREEN registry_get_source_returns_none_for_unknown
+GREEN registry_get_source_returns_registered_image
+GREEN read_image_dimensions_for_valid_png
+GREEN read_image_dimensions_returns_error_for_missing_file
+RED   iiif_info_endpoint_returns_valid_json — expected: 200 with IIIF fields
+RED   iiif_tile_endpoint_returns_jpeg — expected: 200 with JPEG content
+RED   iiif_register_endpoint_returns_identifier — expected: 200 with identifier
+RED   iiif_info_returns_404_for_unknown_identifier — expected: 404
+RED   iiif_tile_returns_cached_on_second_request — expected: cache file exists after first request

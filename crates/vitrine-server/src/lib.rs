@@ -8,9 +8,12 @@
 //! See `ARCHITECTURE.md` §vitrine-server and ADR-007 for the localhost-only
 //! binding rationale.
 
+pub mod iiif;
 pub mod pdf;
 
 use std::path::PathBuf;
+
+use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -19,13 +22,15 @@ use tokio::task::JoinHandle;
 
 /// Configuration for the local HTTP server.
 ///
-/// Controls which directory the `/raw/{filename}` endpoint serves files from.
-/// Additional configuration (cache directory, tile settings) will be added
-/// in later sessions as those features are implemented.
+/// Controls which directory the `/raw/{filename}` endpoint serves files from
+/// and where the IIIF tile cache is stored.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Directory containing image files served by the `/raw/{filename}` endpoint.
     pub image_directory: PathBuf,
+    /// Directory for the IIIF tile disk cache. Defaults to `.tile_cache`
+    /// next to the image directory if `None`.
+    pub cache_dir: Option<PathBuf>,
 }
 
 /// A handle to a running local HTTP server.
@@ -77,6 +82,29 @@ pub enum ServerError {
     PdfNotFound {
         /// The requested filename.
         filename: String,
+    },
+
+    /// An image file could not be read or decoded.
+    #[error("image decode failed for {path}: {message}")]
+    ImageDecode {
+        /// Path to the image file.
+        path: PathBuf,
+        /// Human-readable error description.
+        message: String,
+    },
+
+    /// The IIIF identifier was not found in the registry.
+    #[error("IIIF identifier not found: {identifier}")]
+    IiifIdentifierNotFound {
+        /// The requested identifier.
+        identifier: String,
+    },
+
+    /// A malformed IIIF request parameter.
+    #[error("IIIF bad request: {message}")]
+    IiifBadRequest {
+        /// Human-readable error description.
+        message: String,
     },
 }
 
@@ -221,14 +249,14 @@ fn contains_path_traversal(filename: &str) -> bool {
 /// Serves a file from the configured image directory. Rejects any filename
 /// containing `..` or `/` to prevent path traversal.
 async fn serve_raw_file(
-    State(image_directory): State<PathBuf>,
+    State(state): State<AppState>,
     Path(filename): Path<String>,
 ) -> impl IntoResponse {
     if contains_path_traversal(&filename) {
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     }
 
-    let file_path = image_directory.join(&filename);
+    let file_path = state.image_directory.join(&filename);
     match tokio::fs::read(&file_path).await {
         Ok(contents) => {
             let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -258,14 +286,14 @@ struct PdfInfoResponse {
 /// Returns JSON metadata about a PDF file: page count and whether it
 /// contains extractable text (born-digital heuristic).
 async fn serve_pdf_info(
-    State(image_directory): State<PathBuf>,
+    State(state): State<AppState>,
     Path(filename): Path<String>,
 ) -> impl IntoResponse {
     if contains_path_traversal(&filename) {
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     }
 
-    let file_path = image_directory.join(&filename);
+    let file_path = state.image_directory.join(&filename);
     if !file_path.exists() {
         return (StatusCode::NOT_FOUND, "PDF not found").into_response();
     }
@@ -296,7 +324,7 @@ async fn serve_pdf_info(
 /// Rasterizes a single PDF page to PNG and returns it with the appropriate
 /// content type. Accepts an optional `?dpi=N` query parameter (default 300).
 async fn serve_pdf_page(
-    State(image_directory): State<PathBuf>,
+    State(state): State<AppState>,
     Path((filename, page_number)): Path<(String, u32)>,
     query: axum::extract::Query<PdfPageQuery>,
 ) -> impl IntoResponse {
@@ -304,12 +332,12 @@ async fn serve_pdf_page(
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     }
 
-    let file_path = image_directory.join(&filename);
+    let file_path = state.image_directory.join(&filename);
     if !file_path.exists() {
         return (StatusCode::NOT_FOUND, "PDF not found").into_response();
     }
 
-    let dpi = query.dpi.unwrap_or(150);
+    let dpi = query.dpi.unwrap_or(300);
 
     // Rasterization is CPU-bound — run on a blocking thread.
     let result =
@@ -347,6 +375,244 @@ struct PdfPageQuery {
     dpi: Option<u32>,
 }
 
+/// Shared application state for all axum handlers.
+///
+/// Routes that only need the image directory still extract `PathBuf`
+/// via a nested state. IIIF routes access the full `AppState`.
+#[derive(Clone)]
+struct AppState {
+    /// Directory containing image files for the `/raw/` endpoint.
+    image_directory: PathBuf,
+    /// IIIF tile registry, source cache, and disk cache config.
+    tile_registry: Arc<iiif::TileRegistry>,
+}
+
+/// Request body for `POST /iiif/register`.
+#[derive(serde::Deserialize)]
+struct RegisterRequest {
+    /// Type of source: "image" or "pdf_page".
+    source_type: String,
+    /// File path (relative to image directory or absolute).
+    path: String,
+    /// Page number (required for pdf_page).
+    page: Option<u32>,
+    /// Rasterization DPI (required for pdf_page, default 300).
+    dpi: Option<u32>,
+}
+
+/// Response body for `POST /iiif/register`.
+#[derive(serde::Serialize)]
+struct RegisterResponse {
+    /// The IIIF identifier for the registered source.
+    identifier: String,
+}
+
+/// Handler for `POST /iiif/register`.
+///
+/// Registers a tile source (image or PDF page) and returns its IIIF identifier.
+/// The identifier is used to construct `info.json` and tile URLs.
+async fn iiif_register(
+    State(state): State<AppState>,
+    axum::Json(body): axum::Json<RegisterRequest>,
+) -> impl IntoResponse {
+    let file_path = if std::path::Path::new(&body.path).is_absolute() {
+        PathBuf::from(&body.path)
+    } else {
+        state.image_directory.join(&body.path)
+    };
+
+    if !file_path.exists() {
+        return (StatusCode::NOT_FOUND, "file not found").into_response();
+    }
+
+    let identifier = match body.source_type.as_str() {
+        "image" => state.tile_registry.register_image(&file_path),
+        "pdf_page" => {
+            let page = body.page.unwrap_or(0);
+            let dpi = body.dpi.unwrap_or(300);
+            state.tile_registry.register_pdf_page(&file_path, page, dpi)
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "source_type must be 'image' or 'pdf_page'",
+            )
+                .into_response();
+        }
+    };
+
+    axum::Json(RegisterResponse { identifier }).into_response()
+}
+
+/// Handler for `GET /iiif/{identifier}/info.json`.
+///
+/// Returns a IIIF Image API 3.0 info.json descriptor for the registered source.
+/// On first request, reads the source image dimensions and caches the info.json
+/// to disk. Subsequent requests serve from disk cache.
+async fn serve_iiif_info(
+    State(state): State<AppState>,
+    Path(identifier): Path<String>,
+) -> impl IntoResponse {
+    // Check disk cache first.
+    let cache_path = iiif::info_cache_path(state.tile_registry.cache_dir(), &identifier);
+    if let Ok(data) = tokio::fs::read(&cache_path).await {
+        let mut response = (StatusCode::OK, data).into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/ld+json"),
+        );
+        return response;
+    }
+
+    let source = match state.tile_registry.get_source(&identifier) {
+        Some(s) => s,
+        None => return (StatusCode::NOT_FOUND, "identifier not found").into_response(),
+    };
+
+    let port = state.tile_registry.port();
+    let registry = Arc::clone(&state.tile_registry);
+    let id = identifier.clone();
+
+    let result =
+        tokio::task::spawn_blocking(move || get_source_dimensions(&source, &registry, &id)).await;
+
+    let (width, height) = match result {
+        Ok(Ok(dims)) => dims,
+        Ok(Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task join error: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let info = iiif::generate_info_json(&identifier, width, height, port);
+    let json_bytes = serde_json::to_vec_pretty(&info).unwrap_or_default();
+
+    // Cache to disk (best-effort).
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache_path, &json_bytes);
+
+    let mut response = (StatusCode::OK, json_bytes).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/ld+json"),
+    );
+    response
+}
+
+/// Get the pixel dimensions of a tile source.
+///
+/// For images, reads the file header. For PDF pages, decodes the rasterized
+/// image to get dimensions.
+fn get_source_dimensions(
+    source: &iiif::TileSource,
+    registry: &iiif::TileRegistry,
+    identifier: &str,
+) -> Result<(u32, u32), ServerError> {
+    match source {
+        iiif::TileSource::Image { path } => iiif::read_image_dimensions(path),
+        iiif::TileSource::PdfPage { .. } => {
+            // For PDF pages, decode the source to get dimensions.
+            let img = registry.get_or_decode_source(identifier)?;
+            Ok((img.width(), img.height()))
+        }
+    }
+}
+
+/// Handler for `GET /iiif/{identifier}/{region}/{size}/{rotation}/{quality}.{format}`.
+///
+/// Generates (or serves from cache) a IIIF tile. Only supports rotation=0,
+/// quality=default, format=jpg.
+async fn serve_iiif_tile(
+    State(state): State<AppState>,
+    Path((identifier, region_str, size_str, rotation, quality_format)): Path<(
+        String,
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> impl IntoResponse {
+    // Validate rotation.
+    if rotation != "0" {
+        return (StatusCode::BAD_REQUEST, "only rotation=0 is supported").into_response();
+    }
+
+    // Validate quality.format.
+    if quality_format != "default.jpg" {
+        return (StatusCode::BAD_REQUEST, "only default.jpg is supported").into_response();
+    }
+
+    // Check identifier exists.
+    if state.tile_registry.get_source(&identifier).is_none() {
+        return (StatusCode::NOT_FOUND, "identifier not found").into_response();
+    }
+
+    // Check disk cache.
+    let cache_path = iiif::tile_cache_path(
+        state.tile_registry.cache_dir(),
+        &identifier,
+        &region_str,
+        &size_str,
+    );
+    if let Ok(data) = tokio::fs::read(&cache_path).await {
+        let mut response = (StatusCode::OK, data).into_response();
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+        return response;
+    }
+
+    // Parse IIIF parameters.
+    let region = match iiif::parse_region(&region_str) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let size = match iiif::parse_size(&size_str) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+
+    let registry = Arc::clone(&state.tile_registry);
+    let id = identifier.clone();
+    let cache = cache_path.clone();
+
+    let result = tokio::task::spawn_blocking(move || {
+        let source_img = registry.get_or_decode_source(&id)?;
+        let tile_bytes = iiif::generate_tile(&source_img, &region, &size)?;
+
+        // Write to disk cache (best-effort).
+        if let Some(parent) = cache.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&cache, &tile_bytes);
+
+        Ok::<Vec<u8>, ServerError>(tile_bytes)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(data)) => {
+            let mut response = (StatusCode::OK, data).into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            response
+        }
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task join error: {e}"),
+        )
+            .into_response(),
+    }
+}
+
 /// Start the local HTTP server on `127.0.0.1:0`.
 ///
 /// Binds to an OS-assigned port and begins accepting requests on a
@@ -359,6 +625,17 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
 
     let addr = listener.local_addr().map_err(ServerError::Bind)?;
 
+    let cache_dir = config
+        .cache_dir
+        .unwrap_or_else(|| config.image_directory.join(".tile_cache"));
+
+    let tile_registry = Arc::new(iiif::TileRegistry::new(cache_dir, addr.port()));
+
+    let state = AppState {
+        image_directory: config.image_directory,
+        tile_registry,
+    };
+
     let app = axum::Router::new()
         .route("/health", axum::routing::get(|| async { "ok" }))
         .route("/raw/{filename}", axum::routing::get(serve_raw_file))
@@ -367,8 +644,17 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
             "/pdf/{filename}/page/{page_number}",
             axum::routing::get(serve_pdf_page),
         )
+        .route("/iiif/register", axum::routing::post(iiif_register))
+        .route(
+            "/iiif/{identifier}/info.json",
+            axum::routing::get(serve_iiif_info),
+        )
+        .route(
+            "/iiif/{identifier}/{region}/{size}/{rotation}/{quality_format}",
+            axum::routing::get(serve_iiif_tile),
+        )
         .route("/assets/{*path}", axum::routing::get(serve_embedded_asset))
-        .with_state(config.image_directory);
+        .with_state(state);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -396,6 +682,7 @@ mod tests {
     async fn start_returns_handle_with_nonzero_port() {
         let config = ServerConfig {
             image_directory: std::path::PathBuf::from("/tmp/vitrine-test-images"),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         assert!(handle.port() > 0, "port must be nonzero");
@@ -406,6 +693,7 @@ mod tests {
     async fn health_endpoint_returns_ok() {
         let config = ServerConfig {
             image_directory: std::path::PathBuf::from("/tmp/vitrine-test-images"),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/health", handle.port());
@@ -437,6 +725,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/raw/test.jpg", handle.port());
@@ -458,6 +747,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/raw/nonexistent.jpg", handle.port());
@@ -473,6 +763,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
 
@@ -492,6 +783,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/raw/test.png", handle.port());
@@ -508,6 +800,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/assets/viewer.html", handle.port());
@@ -539,6 +832,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -570,6 +864,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -601,6 +896,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/assets/nonexistent.js", handle.port());
@@ -616,6 +912,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
 
@@ -632,6 +929,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let port = handle.port();
@@ -657,6 +955,7 @@ mod tests {
             .expect("should write test pdf");
         let config = ServerConfig {
             image_directory: dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/raw/test.pdf", handle.port());
@@ -677,6 +976,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/assets/pdfjs/pdf.min.js", handle.port());
@@ -705,6 +1005,7 @@ mod tests {
         let test_dir = create_test_image_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -757,6 +1058,7 @@ startxref
         let test_dir = create_test_pdf_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/pdf/test.pdf/info", handle.port());
@@ -778,6 +1080,7 @@ startxref
         let test_dir = create_test_pdf_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -803,6 +1106,7 @@ startxref
         let test_dir = create_test_pdf_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -821,6 +1125,7 @@ startxref
         let test_dir = create_test_pdf_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!(
@@ -839,12 +1144,281 @@ startxref
         let test_dir = create_test_pdf_dir();
         let config = ServerConfig {
             image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
         let url = format!("http://127.0.0.1:{}/pdf/..%2Ftest.pdf/info", handle.port());
 
         let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    /// Create a temporary directory with a valid test PNG image (640x480).
+    fn create_test_png_image_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("should create temp dir");
+        let img = image::RgbImage::new(640, 480);
+        img.save(dir.path().join("photo.png"))
+            .expect("should save PNG");
+        dir
+    }
+
+    #[tokio::test]
+    async fn iiif_register_endpoint_returns_identifier() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let body = serde_json::json!({
+            "source_type": "image",
+            "path": "photo.png"
+        });
+
+        let response = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let json: serde_json::Value = response.json().await.expect("body should be JSON");
+        let id = json["identifier"].as_str().expect("should have identifier");
+        assert_eq!(id.len(), 16, "identifier should be 16 hex chars");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_info_endpoint_returns_valid_json() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register the image first.
+        let reg_url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let reg_body = serde_json::json!({
+            "source_type": "image",
+            "path": "photo.png"
+        });
+        let reg_resp = client
+            .post(&reg_url)
+            .json(&reg_body)
+            .send()
+            .await
+            .expect("register should succeed");
+        let reg_json: serde_json::Value = reg_resp.json().await.unwrap();
+        let id = reg_json["identifier"].as_str().unwrap();
+
+        // Fetch info.json.
+        let info_url = format!("http://127.0.0.1:{}/iiif/{}/info.json", handle.port(), id);
+        let response = reqwest::get(&info_url)
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let info: serde_json::Value = response.json().await.expect("body should be JSON");
+        assert_eq!(info["width"], 640);
+        assert_eq!(info["height"], 480);
+        assert_eq!(info["type"], "ImageService3");
+        assert_eq!(info["profile"], "level1");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_info_returns_404_for_unknown_identifier() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+
+        let url = format!(
+            "http://127.0.0.1:{}/iiif/0000000000000000/info.json",
+            handle.port()
+        );
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_tile_endpoint_returns_jpeg() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register.
+        let reg_url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let reg_body = serde_json::json!({
+            "source_type": "image",
+            "path": "photo.png"
+        });
+        let reg_resp = client.post(&reg_url).json(&reg_body).send().await.unwrap();
+        let reg_json: serde_json::Value = reg_resp.json().await.unwrap();
+        let id = reg_json["identifier"].as_str().unwrap();
+
+        // Request a tile (full image, width 256).
+        let tile_url = format!(
+            "http://127.0.0.1:{}/iiif/{}/full/256,/0/default.jpg",
+            handle.port(),
+            id
+        );
+        let response = reqwest::get(&tile_url)
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/jpeg"
+        );
+        let body = response.bytes().await.expect("body should be bytes");
+        assert_eq!(&body[..2], &[0xFF, 0xD8], "response should be JPEG");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_tile_cached_on_second_request() {
+        let test_dir = create_test_png_image_dir();
+        let cache_dir = tempfile::tempdir().expect("should create cache dir");
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: Some(cache_dir.path().to_path_buf()),
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register.
+        let reg_url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let reg_body = serde_json::json!({
+            "source_type": "image",
+            "path": "photo.png"
+        });
+        let reg_resp = client.post(&reg_url).json(&reg_body).send().await.unwrap();
+        let reg_json: serde_json::Value = reg_resp.json().await.unwrap();
+        let id = reg_json["identifier"].as_str().unwrap();
+
+        // First tile request — generates and caches.
+        let tile_url = format!(
+            "http://127.0.0.1:{}/iiif/{}/0,0,256,256/256,/0/default.jpg",
+            handle.port(),
+            id
+        );
+        let response = reqwest::get(&tile_url)
+            .await
+            .expect("first request should succeed");
+        assert_eq!(response.status(), 200);
+
+        // Verify cache file exists.
+        let cache_file = cache_dir
+            .path()
+            .join(id)
+            .join("tiles")
+            .join("0,0,256,256_256,.jpg");
+        assert!(
+            cache_file.exists(),
+            "tile should be cached to disk at {}",
+            cache_file.display()
+        );
+
+        // Second request — should serve from cache.
+        let response2 = reqwest::get(&tile_url)
+            .await
+            .expect("second request should succeed");
+        assert_eq!(response2.status(), 200);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_tile_returns_404_for_unknown_identifier() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+
+        let url = format!(
+            "http://127.0.0.1:{}/iiif/0000000000000000/full/256,/0/default.jpg",
+            handle.port()
+        );
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_tile_rejects_unsupported_rotation() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register.
+        let reg_url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let reg_resp = client
+            .post(&reg_url)
+            .json(&serde_json::json!({"source_type": "image", "path": "photo.png"}))
+            .send()
+            .await
+            .unwrap();
+        let reg_json: serde_json::Value = reg_resp.json().await.unwrap();
+        let id = reg_json["identifier"].as_str().unwrap();
+
+        let url = format!(
+            "http://127.0.0.1:{}/iiif/{}/full/256,/90/default.jpg",
+            handle.port(),
+            id
+        );
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iiif_register_returns_404_for_missing_file() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/iiif/register", handle.port());
+        let body = serde_json::json!({
+            "source_type": "image",
+            "path": "nonexistent.png"
+        });
+        let response = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 404);
 
         handle.shutdown().await;
     }
