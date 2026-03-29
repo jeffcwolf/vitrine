@@ -28,3 +28,9 @@ DECISION  Single-page rendering with keyboard navigation (ArrowLeft/Right, PgUp/
 DECISION  Text layer uses transparent colored spans positioned via PDF.js transform data —
           enables native text selection without pdfjsLib.renderTextLayer (which requires
           the full viewer build)
+RED   raw_endpoint_serves_pdf_with_correct_content_type — expected: application/pdf
+RED   assets_endpoint_serves_pdfjs_core — expected: 200 with javascript content-type
+RED   assets_endpoint_serves_pdfjs_worker — expected: 200 with javascript content-type
+GREEN raw_endpoint_serves_pdf_with_correct_content_type
+GREEN assets_endpoint_serves_pdfjs_core
+GREEN assets_endpoint_serves_pdfjs_worker
