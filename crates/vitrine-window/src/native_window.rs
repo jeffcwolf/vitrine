@@ -23,6 +23,7 @@ mod macos {
     use cocoa::appkit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use cocoa::base::{NO, id, nil};
     use cocoa::foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc::{msg_send, sel, sel_impl};
     use raw_window_handle::{
         AppKitDisplayHandle, AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle,
         HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,

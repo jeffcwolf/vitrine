@@ -85,6 +85,20 @@ impl App {
                 if let Some(mgr) = &self.manager {
                     for (id, event) in mgr.poll_events() {
                         self.event_log.push(format!("[{id:?}] {event:?}"));
+
+                        if matches!(event, vitrine::ViewerEvent::Ready) {
+                            if let Some(viewer_id) = self.viewer_id {
+                                let filename = std::path::Path::new(&self.image_path)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let source = ImageSource::LocalDirect {
+                                    file_path: PathBuf::from(filename),
+                                };
+                                let _ = mgr.send(viewer_id, ViewerCommand::LoadImage { source });
+                            }
+                        }
                     }
                 }
             }
@@ -160,20 +174,6 @@ impl App {
             Ok(id) => {
                 self.viewer_id = Some(id);
                 self.event_log.push(format!("Opened viewer {id:?}"));
-
-                // Send LoadImage with the filename (served via /raw/{filename})
-                let filename = std::path::Path::new(&self.image_path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                let source = ImageSource::LocalDirect {
-                    file_path: PathBuf::from(filename),
-                };
-                if let Err(e) = mgr.send(id, ViewerCommand::LoadImage { source }) {
-                    self.event_log.push(format!("LoadImage error: {e}"));
-                }
             }
             Err(e) => {
                 self.event_log.push(format!("Open error: {e}"));
