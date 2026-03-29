@@ -545,3 +545,83 @@ the `start()` function.
   abstraction (outer iterates viewers, inner iterates events). Clear.
 
 **Changes:** None required.
+
+---
+
+# REFACTOR-EVIDENCE.md — Session 5b
+
+## Pass 1 — Ousterhout (structure)
+
+**Examined:** `crates/vitrine-window/src/native_window.rs` (new),
+`crates/vitrine/src/lib.rs` (modified).
+
+**native_window.rs:**
+- Deep module: 1 public function + 2 trait impls hide ~50 lines of unsafe
+  Cocoa FFI, nil checks, proper NSWindow lifecycle, and raw-window-handle
+  plumbing. Caller sees `create_native_window(title, w, h) → NativeWindow`.
+- No information leakage: all Cocoa types (`id`, `NSWindow`, `NSView`,
+  `NSString`) are internal. Public surface is `NativeWindow` + `HasWindowHandle`
+  + `HasDisplayHandle`.
+- No temporal decomposition: creation, handle extraction, and cleanup are
+  all in one module.
+- No pass-through methods: `create_native_window` delegates to
+  `NativeWindow::new` — this is a cfg-gated API surface, not a forwarding
+  wrapper. On non-macOS, it returns an error (different behavior).
+- No repeated logic.
+- No conjoined methods — `new()` is the only callable.
+
+**vitrine/src/lib.rs:**
+- Removed `event_loop: tao::event_loop::EventLoop<()>` field — ViewerManager
+  no longer knows about any windowing library.
+- `ViewerEntry._native_window` replaces `_window: tao::window::Window` — same
+  ownership pattern, cleaner abstraction.
+- Drop ordering preserved: handle → viewer_window → _native_window.
+
+**Red Flags checked:** All 13. None found.
+
+## Pass 2 — ARC names (surface)
+
+**Examined:** All new names in `native_window.rs` and changes in `lib.rs`.
+
+- `NativeWindow` — clear, concrete. "Native" distinguishes from the webview
+  window. Misunderstanding test: could mean "native to the OS" (correct) or
+  "a window built with native Rust" (incorrect but unlikely given context).
+  Acceptable.
+- `create_native_window` — imperative, clear. Parameters self-documenting.
+- `ns_window`, `ns_view` — standard Cocoa naming convention, private fields.
+  Scope-proportional (short, struct-scoped).
+- `_native_window` in `ViewerEntry` — underscore prefix signals "kept alive
+  for side effects." Standard Rust pattern for RAII ownership.
+- `_private` in non-macOS stub — standard empty-struct pattern.
+- `content_rect` — concrete, describes what it is.
+- `ns_title` — matches field naming convention.
+
+**Banned words check:** No use of `Manager` (existing, spec-mandated),
+`Handler`, `Processor`, `Utils`, `data`, `info`, `flag`, `check`.
+
+**Changes:** None required.
+
+## Pass 3 — ARC expression (surface)
+
+**Comments:**
+- SAFETY comments on every unsafe block — explain *why* each FFI call is safe.
+- Drop impl has a SAFETY comment explaining the close semantics.
+- "NativeWindow holds Objective-C object pointers..." comment explains why
+  Send/Sync are NOT implemented — a decision comment, not a restatement.
+- No restating comments found.
+
+**Control flow:**
+- `new()`: sequential FFI calls with early-return guard clauses for nil checks.
+  Nesting depth = 1 (single `unsafe` block). Clear.
+- `window_handle()` and `display_handle()`: single-expression functions.
+- Non-macOS stub: trivially simple.
+
+**Functions:**
+- `new()` does one thing: create an NSWindow and return it.
+- `window_handle()` does one thing: return the raw handle.
+- `drop()` does one thing: close the window.
+- All at one level of abstraction.
+
+**Changes:** Removed unused `use objc::runtime::Object` import (was not needed
+since `msg_send!` macro brings it into scope implicitly). Removed unused
+`use cocoa::appkit::NSView` import (contentView() is on NSWindow trait).
