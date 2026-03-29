@@ -870,3 +870,135 @@ User to run prism locally on macOS.]
 - Circle/polygon drawing — out of scope (SPEC §4.9: v1 is rectangle only)
 - Overlay resizing/moving in viewer — out of scope (Quire handles in its own canvas)
 - Undo/redo for drawing — out of scope
+
+---
+
+## Session 7 — 2026-03-29
+
+**Scope:** Add PDF interactive mode via PDF.js — vendor the library, implement
+renderer switching in viewer.html, add LoadPdf command handling, page navigation,
+and PDF-specific events (page change, text selection, document loaded).
+
+**Entry state:** Sessions 1–6 complete. Vitrine displays images via OpenSeadragon
+with overlays, user-drawn bounding boxes, and bidirectional IPC. The viewer has
+one rendering mode (OSD for images). No PDF support exists yet. `PdfMode` enum
+exists in vitrine-types but is unused. All compiles on macOS.
+
+**Exit state:** PDF interactive mode implemented end-to-end:
+- `PdfGotoPage`, `PdfSearch` command variants in vitrine-types
+- `PdfLoaded`, `PdfPageChanged`, `PdfTextSelected` event variants in vitrine-types
+- 22 new round-trip/type-tag/handcrafted tests — 67 total in vitrine-types
+- `viewer.html` has dual containers (osd-container, pdf-container) with show/hide
+- `bridge.js` has full PDF.js integration: document loading, single-page rendering
+  with canvas + text layer, keyboard navigation (Arrow/PgUp/PgDn/Home/End),
+  text selection detection, text search, mode switching
+- Server embeds and serves `pdf.min.js` and `pdf.worker.min.js`, serves PDFs
+  with `application/pdf` content type — 3 new server tests (15 total)
+- Test binary auto-detects .pdf by extension, sends LoadPdf, prints PDF events
+- PDF.js placeholder files created (human replaces with real library before testing)
+
+**Note:** vitrine-window and vitrine crates cannot compile in this CI environment
+(missing webkit2gtk/gdk-3.0). 82 tests pass (67 types + 15 server). User to
+compile and verify on macOS.
+
+### PDF.js Integration Approach
+
+**PDF.js version:** Placeholder files — user will download PDF.js 4.x stable
+(pdfjs-dist) and place `pdf.min.js` and `pdf.worker.min.js` in `assets/pdfjs/`.
+
+**Page rendering approach:** Single-page with keyboard navigation. One page at
+a time renders into the `pdf-container` div. Navigation via ArrowLeft/Right,
+PgUp/PgDn, Home/End keys, or `PdfGotoPage` command. Simpler than scrollable
+multi-page for v1 — sufficient for document reading and text selection.
+
+**Text layer:** Built manually with positioned `<span>` elements using
+`pdfjsLib.Util.transform` to convert PDF text item transforms to viewport
+coordinates. Does NOT use `pdfjsLib.renderTextLayer` (requires the full
+pdf_viewer.js build). Text selection detected via `mouseup` event on the
+text layer div + `window.getSelection()`.
+
+### Decisions
+
+1. **Single-page rendering chosen over multi-page scroll:** Simpler to implement
+   correctly, avoids scroll position tracking and virtual scrolling for large PDFs,
+   and matches the session spec's suggestion. Users navigate with keyboard or
+   `PdfGotoPage` command.
+
+2. **OSD container renamed from `#viewer` to `#osd-container`:** The `#viewer` div
+   now wraps both containers. OSD initializes on `#osd-container`. This enables
+   independent show/hide without destroying the OSD instance when switching modes.
+
+3. **Manual text layer instead of `pdfjsLib.renderTextLayer`:** The core PDF.js
+   library (`pdfjsLib`) does not include `renderTextLayer` — that function is in
+   `pdf_viewer.js` (the full viewer build). Building spans manually from
+   `getTextContent()` results avoids requiring the viewer bundle.
+
+4. **Text layer opacity 0.25:** Spans are `color: transparent` with the div at
+   `opacity: 0.25`. This makes the text selectable but nearly invisible over the
+   canvas rendering. Users see the canvas rendering; text selection works by
+   selecting the invisible spans.
+
+5. **Search is basic for v1:** `pdfSearch` iterates all pages, concatenates text
+   items, and counts substring matches. Navigates to the first match page.
+   No per-character highlighting. `highlight_all` parameter is accepted but not
+   yet implemented — forward compatibility with the command type.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — PdfGotoPage, PdfSearch command variants;
+  PdfLoaded, PdfPageChanged, PdfTextSelected event variants; 22 new tests
+- `crates/vitrine-server/src/lib.rs` — PDFJS_CORE, PDFJS_WORKER include_str!
+  constants, pdfjs/* asset routes, "pdf" MIME type; 3 new tests
+- `assets/viewer.html` — dual containers (#osd-container, #pdf-container),
+  PDF.js script tag
+- `assets/bridge.js` — _currentMode tracking, PDF.js worker config, PDF state
+  variables, loadPdf(), renderPdfPage(), renderTextLayer(), detectTextSelection(),
+  pdfGotoPage(), pdfSearch(), setupPdfKeyboardNavigation(), switchToImageMode(),
+  switchToPdfMode(); OSD container changed from #viewer to #osd-container;
+  overlay warning in PDF interactive mode
+- `assets/pdfjs/pdf.min.js` — placeholder file
+- `assets/pdfjs/pdf.worker.min.js` — placeholder file
+- `crates/vitrine-window/examples/wry_test.rs` — is_pdf auto-detection,
+  pdf_demo() function with PdfLoaded/PdfPageChanged/PdfTextSelected event handling
+- `REFACTOR-EVIDENCE.md` — Session 7 three-pass evidence
+- `process/SESSION-007.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily JavaScript work (bridge.js)
+and enum variant definitions (vitrine-types). Rust changes are data definitions
+and test-only code; JavaScript cannot be mutation-tested.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs` (new variants),
+  `crates/vitrine-server/src/lib.rs` (new routes and MIME), `assets/bridge.js`
+  (entire PDF section)
+- All 13 Red Flags checked. No issues found.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: _currentMode, _pdfDoc, _pdfCurrentPage, _pdfPageCount,
+  switchToImageMode, switchToPdfMode, loadPdf, renderPdfPage, renderTextLayer,
+  detectTextSelection, pdfGotoPage, pdfSearch, setupPdfKeyboardNavigation,
+  PdfGotoPage, PdfSearch, PdfLoaded, PdfPageChanged, PdfTextSelected,
+  has_text, page_count, total_pages, highlight_all, PDFJS_CORE, PDFJS_WORKER
+- All pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — replace PDF.js placeholders with real library,
+  then `cargo run -p vitrine-window --example wry_test -- /path/to/document.pdf`
+  must: open window, render first page, show page count in terminal,
+  navigate with arrow keys, select text and see PdfTextSelected events
+- Prism baseline delta — user to run locally
+- `highlight_all` in PdfSearch — accepted but not yet used (v2 enhancement)
+- PDF rasterized mode — Session 8 (requires MuPDF)
+- Overlays on PDF interactive mode — not supported per SPEC (use rasterized mode)
+- Multi-page scrolling — may be added if single-page proves insufficient
+- PDF.js text highlighting (per-character match highlighting in search) — v2

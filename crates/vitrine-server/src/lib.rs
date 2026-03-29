@@ -68,6 +68,8 @@ const VIEWER_HTML: &str = include_str!("../../../assets/viewer.html");
 const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 const VIEWER_CSS: &str = include_str!("../../../assets/viewer.css");
 const OSD_JS: &str = include_str!("../../../assets/openseadragon/openseadragon.min.js");
+const PDFJS_CORE: &str = include_str!("../../../assets/pdfjs/pdf.min.js");
+const PDFJS_WORKER: &str = include_str!("../../../assets/pdfjs/pdf.worker.min.js");
 
 /// Look up an embedded asset by its path (relative to `/assets/`).
 ///
@@ -86,6 +88,18 @@ fn lookup_embedded_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "viewer.css" => return Some((VIEWER_CSS.as_bytes(), "text/css; charset=utf-8")),
         "openseadragon/openseadragon.min.js" => {
             return Some((OSD_JS.as_bytes(), "application/javascript; charset=utf-8"));
+        }
+        "pdfjs/pdf.min.js" => {
+            return Some((
+                PDFJS_CORE.as_bytes(),
+                "application/javascript; charset=utf-8",
+            ));
+        }
+        "pdfjs/pdf.worker.min.js" => {
+            return Some((
+                PDFJS_WORKER.as_bytes(),
+                "application/javascript; charset=utf-8",
+            ));
         }
         _ => {}
     }
@@ -172,6 +186,7 @@ fn mime_for_extension(ext: &str) -> &'static str {
         "webp" => "image/webp",
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }
@@ -502,5 +517,87 @@ mod tests {
         // Verify server is no longer accepting requests
         let result = reqwest::get(&url).await;
         assert!(result.is_err(), "request should fail after shutdown");
+    }
+
+    #[tokio::test]
+    async fn raw_endpoint_serves_pdf_with_correct_content_type() {
+        let dir = tempfile::tempdir().expect("should create temp dir");
+        // Write a minimal PDF (just the header — enough to test MIME detection).
+        std::fs::write(dir.path().join("test.pdf"), b"%PDF-1.4 test")
+            .expect("should write test pdf");
+        let config = ServerConfig {
+            image_directory: dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!("http://127.0.0.1:{}/raw/test.pdf", handle.port());
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "application/pdf",
+            "PDF files must be served with application/pdf content type"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn assets_endpoint_serves_pdfjs_core() {
+        let test_dir = create_test_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!("http://127.0.0.1:{}/assets/pdfjs/pdf.min.js", handle.port());
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            content_type.contains("javascript"),
+            "expected javascript content-type, got {content_type}"
+        );
+        let body = response.text().await.expect("body should be text");
+        assert!(!body.is_empty(), "PDF.js core should not be empty");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn assets_endpoint_serves_pdfjs_worker() {
+        let test_dir = create_test_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/assets/pdfjs/pdf.worker.min.js",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            content_type.contains("javascript"),
+            "expected javascript content-type, got {content_type}"
+        );
+        let body = response.text().await.expect("body should be text");
+        assert!(!body.is_empty(), "PDF.js worker should not be empty");
+
+        handle.shutdown().await;
     }
 }

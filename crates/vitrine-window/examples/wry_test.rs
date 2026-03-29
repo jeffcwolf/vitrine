@@ -8,18 +8,18 @@
 //!
 //! ```sh
 //! cargo run -p vitrine-window --example wry_test -- /path/to/test/image.jpg
+//! cargo run -p vitrine-window --example wry_test -- /path/to/document.pdf
 //! ```
 //!
 //! # What it does
 //!
-//! 1. Starts the vitrine-server in the directory containing the given image.
+//! 1. Starts the vitrine-server in the directory containing the given file.
 //! 2. Creates a tao window and event loop on the main thread.
 //! 3. Attaches a `ViewerWindow` to the tao window.
 //! 4. Spawns a background thread that:
-//!    - Waits for `Ready`, sends `LoadImage`.
-//!    - After 1 second: adds a red rectangle, blue circle, and green triangle.
-//!    - After 3 more seconds: navigates to the rectangle region.
-//!    - After 2 more seconds: clears all overlays.
+//!    - Waits for `Ready`, sends `LoadImage` or `LoadPdf` (auto-detected by extension).
+//!    - For images: overlay demo sequence (add, navigate, clear, drawing mode).
+//!    - For PDFs: prints PdfLoaded, PdfPageChanged, PdfTextSelected events.
 //!    - Prints all received events throughout.
 //! 5. Runs the tao event loop on main (blocking), processing queued commands.
 //!
@@ -27,7 +27,7 @@
 //!
 //! - A machine with a display (macOS, Windows, or Linux with X11/Wayland).
 //! - On Linux: `libwebkit2gtk-4.1-dev` must be installed.
-//! - A test image file (JPEG, PNG, or TIFF).
+//! - A test image file (JPEG, PNG, TIFF) or PDF document.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -36,32 +36,37 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::window::WindowBuilder;
 use vitrine_types::{
-    ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ViewerCommand, ViewerConfig,
-    ViewerEvent,
+    ImageSource, Overlay, OverlayGeometry, OverlayStyle, PdfMode, Region, ViewerCommand,
+    ViewerConfig, ViewerEvent,
 };
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: wry_test <path/to/image>");
-        eprintln!("Opens a viewer window displaying the given image with overlay demo.");
+        eprintln!("Usage: wry_test <path/to/image-or-pdf>");
+        eprintln!("Opens a viewer window displaying the given image or PDF.");
         std::process::exit(1);
     }
 
-    let image_path = PathBuf::from(&args[1]);
-    if !image_path.exists() {
-        eprintln!("Error: file not found: {}", image_path.display());
+    let file_path = PathBuf::from(&args[1]);
+    if !file_path.exists() {
+        eprintln!("Error: file not found: {}", file_path.display());
         std::process::exit(1);
     }
 
-    let image_dir = image_path
+    let is_pdf = file_path
+        .extension()
+        .map(|e| e.to_ascii_lowercase() == "pdf")
+        .unwrap_or(false);
+
+    let image_dir = file_path
         .parent()
-        .expect("image path should have a parent directory")
+        .expect("file path should have a parent directory")
         .to_path_buf();
 
-    let filename = image_path
+    let filename = file_path
         .file_name()
-        .expect("image path should have a filename")
+        .expect("file path should have a filename")
         .to_string_lossy()
         .to_string();
 
@@ -99,9 +104,13 @@ fn main() {
 
     println!("Webview attached, spawning event monitor thread...");
 
-    // Background thread: overlay demo sequence.
+    // Background thread: command/event sequence.
     std::thread::spawn(move || {
-        overlay_demo(handle, filename);
+        if is_pdf {
+            pdf_demo(handle, filename);
+        } else {
+            overlay_demo(handle, filename);
+        }
     });
 
     // Run the tao event loop on main. This is required on macOS.
@@ -315,4 +324,45 @@ fn add_demo_overlays(handle: &vitrine_window::ViewerHandle) {
         .expect("failed to send AddOverlay polygon");
 
     println!("Three demo overlays added (rect, circle, triangle). Click them!");
+}
+
+/// Run the PDF viewing demo on a background thread.
+fn pdf_demo(handle: vitrine_window::ViewerHandle, filename: String) {
+    println!("PDF mode: loading {filename}");
+
+    loop {
+        for event in handle.poll_events() {
+            match &event {
+                ViewerEvent::Ready => {
+                    println!("Ready received, sending LoadPdf...");
+                    let cmd = ViewerCommand::LoadPdf {
+                        path: PathBuf::from(&filename),
+                        mode: PdfMode::Interactive,
+                        initial_page: None,
+                    };
+                    handle.send(cmd).expect("failed to send LoadPdf");
+                }
+                ViewerEvent::PdfLoaded {
+                    page_count,
+                    has_text,
+                } => {
+                    println!(">>> PDF loaded: {page_count} pages, has_text={has_text}");
+                }
+                ViewerEvent::PdfPageChanged { page, total_pages } => {
+                    println!(">>> Page changed: {page}/{total_pages} (0-indexed)");
+                }
+                ViewerEvent::PdfTextSelected { text, page } => {
+                    println!(">>> Text selected on page {page}: \"{text}\"");
+                }
+                ViewerEvent::Error { message } => {
+                    println!("!!! Error: {message}");
+                }
+                other => {
+                    println!("Event: {other:?}");
+                }
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

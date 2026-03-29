@@ -7,10 +7,15 @@
     <link rel="stylesheet" href="/assets/viewer.css">
 </head>
 <body>
-    <!-- OpenSeadragon deep-zoom viewer container; instance created by bridge.js on LoadImage -->
-    <div id="viewer"></div>
-    <div id="status">Waiting for image...</div>
+    <div id="viewer" style="width:100vw; height:100vh;">
+        <!-- OpenSeadragon container — shown for images and rasterized PDFs -->
+        <div id="osd-container" style="width:100%; height:100%;"></div>
+        <!-- PDF.js container — shown for interactive PDFs -->
+        <div id="pdf-container" style="display:none; width:100%; height:100%; overflow:auto;"></div>
+    </div>
+    <div id="status">Waiting for content...</div>
     <script src="/assets/openseadragon/openseadragon.min.js"></script>
+    <script src="/assets/pdfjs/pdf.min.js"></script>
     <script src="/assets/bridge.js"></script>
 </body>
 </html>
