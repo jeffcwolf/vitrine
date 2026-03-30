@@ -59,6 +59,19 @@ var _imageSet = null;
 var _imageSetActiveIndex = -1;
 
 // ---------------------------------------------------------------------------
+// Metadata panel state
+// ---------------------------------------------------------------------------
+
+/** @type {Array<Object>} App-provided metadata sections (from SetMetadata command). */
+var _metadataSections = [];
+
+/** @type {Array<Object>} Intrinsic viewer metadata sections (auto-populated). */
+var _intrinsicMetadataSections = [];
+
+/** @type {boolean} Whether the metadata panel is currently visible. */
+var _metadataPanelVisible = false;
+
+// ---------------------------------------------------------------------------
 // Overlay storage
 // ---------------------------------------------------------------------------
 
@@ -342,7 +355,7 @@ function attachViewerEventListeners() {
         emitViewportChanged();
     });
 
-    // Emit ImageLoaded when the first image opens.
+    // Emit ImageLoaded when the first image opens and auto-populate intrinsic metadata.
     viewer.addHandler("open", function () {
         var tiledImage = viewer.world.getItemAt(0);
         if (tiledImage) {
@@ -352,6 +365,7 @@ function attachViewerEventListeners() {
                 width: size.x,
                 height: size.y
             });
+            populateImageIntrinsicMetadata(size.x, size.y);
             testCoordinateRoundTrip();
         }
     });
@@ -895,6 +909,14 @@ function handleCommand(commandJson) {
                 setDrawingMode(commandJson);
                 break;
 
+            case "SetMetadata":
+                setMetadata(commandJson);
+                break;
+
+            case "SetMetadataVisible":
+                setMetadataVisible(commandJson.visible);
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -1350,6 +1372,7 @@ function loadPdfInteractive(command) {
                     page_count: _pdfPageCount,
                     has_text: hasText
                 });
+                populatePdfIntrinsicMetadata(_pdfPageCount, hasText);
                 renderPdfPage(initialPage);
             });
         }).catch(function (err) {
@@ -1392,6 +1415,7 @@ function loadPdfRasterized(command) {
                 page_count: info.page_count,
                 has_text: info.has_text
             });
+            populatePdfIntrinsicMetadata(info.page_count, info.has_text);
             loadRasterizedPage(_pdfCurrentPage);
         })
         .catch(function (err) {
@@ -1769,6 +1793,12 @@ function loadIiifManifest(command) {
                 canvas_count: parsed.entries.length,
                 manifest_url: manifestUrl
             });
+
+            populateManifestIntrinsicMetadata(
+                parsed.label,
+                parsed.entries.length,
+                null
+            );
 
             // Match initial_canvas_id against parsed canvas IDs.
             var initialCanvasId = null;
@@ -2149,9 +2179,10 @@ function thumbnailUrlForEntry(entry) {
 function loadImageSetEntry(index) {
     if (!_imageSet || index < 0 || index >= _imageSet.length) return;
 
-    // Clear overlays from previous image.
+    // Clear overlays and metadata from previous image.
     window._overlays = [];
     redrawOverlays();
+    clearMetadata();
 
     var entry = _imageSet[index];
     loadImage({ source: entry.source });
@@ -2251,6 +2282,201 @@ function setupImageSetKeyboardNavigation() {
 
 // Initialize image set keyboard navigation.
 setupImageSetKeyboardNavigation();
+
+// Initialize metadata panel toggle button.
+setupMetadataToggle();
+
+// ---------------------------------------------------------------------------
+// Metadata panel
+// ---------------------------------------------------------------------------
+
+/**
+ * Handle the SetMetadata command — replace app-provided metadata sections.
+ * @param {Object} command - {sections: [...]}
+ */
+function setMetadata(command) {
+    _metadataSections = command.sections || [];
+    renderMetadataPanel();
+}
+
+/**
+ * Show or hide the metadata panel programmatically.
+ * @param {boolean} visible
+ */
+function setMetadataVisible(visible) {
+    _metadataPanelVisible = !!visible;
+    var panel = document.getElementById("metadata-panel");
+    if (panel) {
+        panel.style.display = _metadataPanelVisible ? "" : "none";
+    }
+    resizeViewerForPanels();
+    sendEvent({ type: "MetadataPanelToggled", visible: _metadataPanelVisible });
+}
+
+/**
+ * Set up the metadata toggle button click handler.
+ */
+function setupMetadataToggle() {
+    var btn = document.getElementById("metadata-toggle");
+    if (btn) {
+        btn.addEventListener("click", function () {
+            setMetadataVisible(!_metadataPanelVisible);
+        });
+    }
+}
+
+/**
+ * Set intrinsic viewer metadata (auto-populated, not overwritten by SetMetadata).
+ * @param {Array<Object>} sections - Intrinsic metadata sections.
+ */
+function setIntrinsicMetadata(sections) {
+    _intrinsicMetadataSections = sections;
+    renderMetadataPanel();
+}
+
+/**
+ * Render all metadata sections into the panel DOM.
+ * Intrinsic "Viewer" sections appear first, then app-provided sections.
+ */
+function renderMetadataPanel() {
+    var content = document.getElementById("metadata-content");
+    if (!content) return;
+
+    content.innerHTML = "";
+
+    var allSections = _intrinsicMetadataSections.concat(_metadataSections);
+
+    for (var i = 0; i < allSections.length; i++) {
+        var section = allSections[i];
+        if (!section.entries || section.entries.length === 0) continue;
+
+        var heading = document.createElement("div");
+        heading.className = "metadata-section-heading";
+        heading.textContent = section.heading || "";
+        content.appendChild(heading);
+
+        for (var j = 0; j < section.entries.length; j++) {
+            var entry = section.entries[j];
+            var entryDiv = document.createElement("div");
+            entryDiv.className = "metadata-entry";
+
+            var keyEl = document.createElement("span");
+            keyEl.className = "metadata-key";
+            keyEl.textContent = entry.key || "";
+            entryDiv.appendChild(keyEl);
+
+            var valueEl = document.createElement("span");
+            valueEl.className = "metadata-value";
+            valueEl.textContent = entry.value || "";
+            entryDiv.appendChild(valueEl);
+
+            content.appendChild(entryDiv);
+        }
+    }
+}
+
+/**
+ * Resize the viewer container to account for visible sidebars.
+ * Called when the metadata panel or thumbnail sidebar shows/hides.
+ */
+function resizeViewerForPanels() {
+    // The flex layout handles sizing automatically, but OSD needs a
+    // resize notification to adjust its viewport.
+    if (window.vitrineViewer && window.vitrineViewer.viewport) {
+        // Delay to let the flex layout settle before telling OSD to resize.
+        setTimeout(function () {
+            window.vitrineViewer.viewport.resize();
+            window.vitrineViewer.viewport.goHome(true);
+            resizeOverlayCanvas();
+            redrawOverlays();
+        }, 50);
+    }
+}
+
+/**
+ * Auto-populate intrinsic metadata for an image load.
+ * @param {number} width - Image width in pixels.
+ * @param {number} height - Image height in pixels.
+ */
+function populateImageIntrinsicMetadata(width, height) {
+    var sourceType = "Unknown";
+    if (_imageSet && _imageSetActiveIndex >= 0) {
+        var entry = _imageSet[_imageSetActiveIndex];
+        if (entry && entry.source) {
+            sourceType = formatSourceType(entry.source.type);
+        }
+    } else if (_currentMode === "image") {
+        // Infer from the last loadImage call — no image set active.
+        sourceType = "Image";
+    }
+
+    setIntrinsicMetadata([{
+        heading: "Viewer",
+        entries: [
+            { key: "Dimensions", value: width + " \u00d7 " + height + " px" },
+            { key: "Source", value: sourceType }
+        ]
+    }]);
+}
+
+/**
+ * Auto-populate intrinsic metadata for a IIIF manifest load.
+ * @param {string} label - Manifest label.
+ * @param {number} canvasCount - Number of canvases.
+ * @param {string} [canvasLabel] - Current canvas label.
+ */
+function populateManifestIntrinsicMetadata(label, canvasCount, canvasLabel) {
+    var entries = [
+        { key: "Manifest", value: label || "(untitled)" },
+        { key: "Canvases", value: String(canvasCount) }
+    ];
+    if (canvasLabel) {
+        entries.push({ key: "Current canvas", value: canvasLabel });
+    }
+    setIntrinsicMetadata([{
+        heading: "Viewer",
+        entries: entries
+    }]);
+}
+
+/**
+ * Auto-populate intrinsic metadata for a PDF load.
+ * @param {number} pageCount - Number of pages.
+ * @param {boolean} hasText - Whether the PDF has extractable text.
+ */
+function populatePdfIntrinsicMetadata(pageCount, hasText) {
+    setIntrinsicMetadata([{
+        heading: "Viewer",
+        entries: [
+            { key: "Pages", value: String(pageCount) },
+            { key: "Text content", value: hasText ? "Yes" : "No" }
+        ]
+    }]);
+}
+
+/**
+ * Format an ImageSource type string for display.
+ * @param {string} sourceType - "Iiif", "LocalTiled", or "LocalDirect".
+ * @returns {string}
+ */
+function formatSourceType(sourceType) {
+    switch (sourceType) {
+        case "Iiif": return "IIIF";
+        case "LocalTiled": return "Local Tiled";
+        case "LocalDirect": return "Local Direct";
+        default: return sourceType || "Unknown";
+    }
+}
+
+/**
+ * Clear intrinsic and app-provided metadata (called on image switch).
+ * Does not hide the panel — only clears the displayed data.
+ */
+function clearMetadata() {
+    _metadataSections = [];
+    _intrinsicMetadataSections = [];
+    renderMetadataPanel();
+}
 
 // ---------------------------------------------------------------------------
 // Coordinate round-trip validation (SPEC Risk 3)

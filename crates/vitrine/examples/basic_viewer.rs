@@ -17,8 +17,8 @@ use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Element, Subscription, Task};
 
 use vitrine::{
-    ImageSetEntry, ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ServerConfig,
-    ViewerCommand, ViewerConfig, ViewerId, ViewerManager,
+    ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay, OverlayGeometry,
+    OverlayStyle, Region, ServerConfig, ViewerCommand, ViewerConfig, ViewerId, ViewerManager,
 };
 
 fn main() -> iced::Result {
@@ -45,6 +45,8 @@ enum Message {
     NavigateToCenter,
     LoadImageSet,
     LoadManifest,
+    ToggleMetadata,
+    SendTestMetadata,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
     Tick,
@@ -79,6 +81,13 @@ impl App {
                 self.event_log.push("Cleared all overlays".into());
             }
             Message::LoadImageSet => self.load_image_set(),
+            Message::ToggleMetadata => {
+                // Toggle by sending SetMetadataVisible with the opposite state.
+                // In a real app you'd track the state; here we always show.
+                self.send_to_viewer(ViewerCommand::SetMetadataVisible { visible: true });
+                self.event_log.push("Toggled metadata panel".into());
+            }
+            Message::SendTestMetadata => self.send_test_metadata(),
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
                     region: Region {
@@ -130,6 +139,8 @@ impl App {
             button("Navigate").on_press(Message::NavigateToCenter),
             button("Load Set").on_press(Message::LoadImageSet),
             button("Load Manifest").on_press(Message::LoadManifest),
+            button("Metadata").on_press(Message::SendTestMetadata),
+            button("Toggle Meta").on_press(Message::ToggleMetadata),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);
@@ -338,6 +349,42 @@ impl App {
         });
         self.event_log
             .push(format!("Sent LoadIiifManifest: {}", self.manifest_url));
+    }
+
+    fn send_test_metadata(&mut self) {
+        let now = format!(
+            "{:.0}s since epoch",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        );
+        self.send_to_viewer(ViewerCommand::SetMetadata {
+            sections: vec![
+                MetadataSection {
+                    heading: "Test Metadata".into(),
+                    entries: vec![
+                        MetadataEntry {
+                            key: "Source".into(),
+                            value: "basic_viewer example".into(),
+                        },
+                        MetadataEntry {
+                            key: "Loaded at".into(),
+                            value: now,
+                        },
+                    ],
+                },
+                MetadataSection {
+                    heading: "Document".into(),
+                    entries: vec![MetadataEntry {
+                        key: "Path".into(),
+                        value: self.image_path.clone(),
+                    }],
+                },
+            ],
+        });
+        self.send_to_viewer(ViewerCommand::SetMetadataVisible { visible: true });
+        self.event_log.push("Sent test metadata".into());
     }
 
     fn send_to_viewer(&self, command: ViewerCommand) {

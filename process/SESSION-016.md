@@ -20,3 +20,10 @@ GREEN implementing MetadataSection, MetadataEntry, SetMetadata, SetMetadataVisib
 REFACTOR Pass 1 (Ousterhout): MetadataSection/MetadataEntry are data types, no deep module needed. Checked for RF1 (shallow) — justified as vocabulary types per ADR-001.
 REFACTOR Pass 2 (ARC names): MetadataSection.heading, MetadataEntry.key/value — all pass misunderstanding test. No banned words.
 REFACTOR Pass 3 (ARC expression): No comments needed on data-only types beyond doc comments. No control flow to simplify.
+DECISION Metadata panel as right sidebar at 280px — mirrors thumb-sidebar pattern but on opposite side
+DECISION Intrinsic metadata in "Viewer" section — auto-populated by bridge.js, not overwritten by SetMetadata
+DECISION clearMetadata on loadImageSetEntry — panel stays open, content clears
+DECISION populateImageIntrinsicMetadata called from OSD "open" handler — dimensions and source type
+DECISION populateManifestIntrinsicMetadata called after ManifestLoaded event — label and canvas count
+DECISION populatePdfIntrinsicMetadata called after PdfLoaded in both modes — page count and has_text
+GREEN viewer.html metadata panel div, toggle button, CSS styles, bridge.js command handlers + rendering + intrinsic metadata
