@@ -282,6 +282,23 @@ pub enum ViewerCommand {
         /// found, defaults to the first image.
         initial_id: Option<String>,
     },
+    /// Load images from a remote IIIF Presentation API manifest.
+    ///
+    /// The viewer fetches the manifest, parses canvases, extracts each
+    /// canvas's image service URL (as `ImageSource::Iiif`), and feeds
+    /// the result into the existing `LoadImageSet` pipeline. The consuming
+    /// app receives `ImageSetLoaded` once the manifest is parsed and the
+    /// thumbnail strip is populated.
+    ///
+    /// Supports IIIF Presentation API 2.1 and 3.0 manifests.
+    LoadIiifManifest {
+        /// Full URL to the IIIF manifest (e.g.,
+        /// `https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/manifest.json`).
+        manifest_url: String,
+        /// Optional canvas ID to display initially. If `None`, defaults to
+        /// the first canvas.
+        initial_canvas_id: Option<String>,
+    },
     /// Switch the active image in the current set (programmatic navigation).
     SelectImage {
         /// The `id` of the image to display.
@@ -365,6 +382,17 @@ pub enum ViewerEvent {
         text: String,
         /// The page number where the selection occurred (0-indexed).
         page: u32,
+    },
+    /// A remote IIIF manifest was fetched and parsed successfully.
+    /// Emitted before `ImageSetLoaded`, providing manifest-level metadata
+    /// that the consuming app can display in its own UI.
+    ManifestLoaded {
+        /// Manifest label (human-readable title from the manifest).
+        label: String,
+        /// Total number of canvases (pages/folios) in the manifest.
+        canvas_count: u32,
+        /// The manifest URL that was loaded (for display/logging).
+        manifest_url: String,
     },
     /// A batch image set has been loaded and the thumbnail strip is visible.
     ImageSetLoaded {
@@ -1665,6 +1693,127 @@ mod tests {
                 assert_eq!(page, 4);
             }
             other => panic!("expected PdfTextSelected, got {other:?}"),
+        }
+    }
+
+    // --- LoadIiifManifest ---
+
+    #[test]
+    fn command_load_iiif_manifest_round_trip() {
+        let cmd = ViewerCommand::LoadIiifManifest {
+            manifest_url: "https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/manifest.json"
+                .into(),
+            initial_canvas_id: Some(
+                "https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/canvas/f1".into(),
+            ),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::LoadIiifManifest {
+                manifest_url,
+                initial_canvas_id,
+            } => {
+                assert_eq!(
+                    manifest_url,
+                    "https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/manifest.json"
+                );
+                assert_eq!(
+                    initial_canvas_id,
+                    Some("https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/canvas/f1".into())
+                );
+            }
+            other => panic!("expected LoadIiifManifest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_load_iiif_manifest_has_type_tag() {
+        let cmd = ViewerCommand::LoadIiifManifest {
+            manifest_url: "https://example.com/manifest.json".into(),
+            initial_canvas_id: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "LoadIiifManifest",
+            "LoadIiifManifest must have type tag for JS handleCommand dispatch"
+        );
+    }
+
+    #[test]
+    fn command_load_iiif_manifest_without_initial_canvas() {
+        let cmd = ViewerCommand::LoadIiifManifest {
+            manifest_url: "https://example.com/manifest.json".into(),
+            initial_canvas_id: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            parsed.get("initial_canvas_id").is_some(),
+            "initial_canvas_id should be present (as null)"
+        );
+    }
+
+    // --- ManifestLoaded ---
+
+    #[test]
+    fn event_manifest_loaded_round_trip() {
+        let event = ViewerEvent::ManifestLoaded {
+            label: "Manuscript BnF Latin 1234".into(),
+            canvas_count: 42,
+            manifest_url: "https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/manifest.json"
+                .into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ManifestLoaded {
+                label,
+                canvas_count,
+                manifest_url,
+            } => {
+                assert_eq!(label, "Manuscript BnF Latin 1234");
+                assert_eq!(canvas_count, 42);
+                assert_eq!(
+                    manifest_url,
+                    "https://gallica.bnf.fr/iiif/ark:/12148/btv1b84259980/manifest.json"
+                );
+            }
+            other => panic!("expected ManifestLoaded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_manifest_loaded_has_type_tag() {
+        let event = ViewerEvent::ManifestLoaded {
+            label: "Test".into(),
+            canvas_count: 1,
+            manifest_url: "https://example.com/manifest.json".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "ManifestLoaded",
+            "ManifestLoaded must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_manifest_loaded_from_handcrafted_json() {
+        let json = r#"{"type": "ManifestLoaded", "label": "Codex Aureus", "canvas_count": 150, "manifest_url": "https://example.com/m.json"}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::ManifestLoaded {
+                label,
+                canvas_count,
+                manifest_url,
+            } => {
+                assert_eq!(label, "Codex Aureus");
+                assert_eq!(canvas_count, 150);
+                assert_eq!(manifest_url, "https://example.com/m.json");
+            }
+            other => panic!("expected ManifestLoaded, got {other:?}"),
         }
     }
 }
