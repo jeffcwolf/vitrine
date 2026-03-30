@@ -879,6 +879,10 @@ function handleCommand(commandJson) {
                 highlightRegion(commandJson);
                 break;
 
+            case "LoadIiifManifest":
+                loadIiifManifest(commandJson);
+                break;
+
             case "LoadImageSet":
                 loadImageSet(commandJson);
                 break;
@@ -1730,6 +1734,308 @@ setupPdfKeyboardNavigation();
 
 // ---------------------------------------------------------------------------
 // Image set management
+// ---------------------------------------------------------------------------
+
+/**
+ * Load images from a remote IIIF Presentation API manifest.
+ *
+ * Emits ManifestLoaded with the manifest's label and canvas count,
+ * then populates the thumbnail strip via the image set pipeline.
+ * On failure, emits an Error event.
+ *
+ * @param {Object} command - {manifest_url: string, initial_canvas_id: string|null}
+ */
+function loadIiifManifest(command) {
+    var manifestUrl = command.manifest_url;
+    if (!manifestUrl) {
+        sendEvent({ type: "Error", message: "LoadIiifManifest: missing manifest_url" });
+        return;
+    }
+
+    fetch(manifestUrl)
+        .then(function (response) {
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status + " " + response.statusText);
+            }
+            return response.json();
+        })
+        .then(function (manifest) {
+            var parsed = parseIiifManifest(manifest, manifestUrl);
+            if (!parsed) return;
+
+            sendEvent({
+                type: "ManifestLoaded",
+                label: parsed.label,
+                canvas_count: parsed.entries.length,
+                manifest_url: manifestUrl
+            });
+
+            // Match initial_canvas_id against parsed canvas IDs.
+            var initialCanvasId = null;
+            if (command.initial_canvas_id) {
+                for (var i = 0; i < parsed.entries.length; i++) {
+                    if (parsed.entries[i].id === command.initial_canvas_id) {
+                        initialCanvasId = command.initial_canvas_id;
+                        break;
+                    }
+                }
+            }
+
+            loadImageSet({
+                images: parsed.entries,
+                initial_id: initialCanvasId
+            });
+        })
+        .catch(function (err) {
+            sendEvent({
+                type: "Error",
+                message: "Failed to fetch manifest: " + err.message
+            });
+        });
+}
+
+/**
+ * Parse a IIIF manifest into a label and ImageSetEntry array.
+ *
+ * Returns null and emits an Error event if the manifest has an
+ * unrecognized @context, no canvases, or no canvases with image services.
+ *
+ * @param {Object} manifest - The parsed JSON manifest.
+ * @param {string} manifestUrl - The URL for error messages.
+ * @returns {{label: string, entries: Array<Object>}|null}
+ */
+function parseIiifManifest(manifest, manifestUrl) {
+    var version = detectIiifVersion(manifest);
+    if (!version) {
+        sendEvent({
+            type: "Error",
+            message: "Invalid IIIF manifest: unrecognized @context in " + manifestUrl
+        });
+        return null;
+    }
+
+    var label = extractIiifLabel(manifest.label, version);
+    var canvases = version === 3
+        ? (manifest.items || [])
+        : ((manifest.sequences && manifest.sequences[0] && manifest.sequences[0].canvases) || []);
+
+    if (canvases.length === 0) {
+        sendEvent({
+            type: "Error",
+            message: "Invalid IIIF manifest: no canvases found in " + manifestUrl
+        });
+        return null;
+    }
+
+    var entries = [];
+    for (var i = 0; i < canvases.length; i++) {
+        var entry = canvasToImageSetEntry(canvases[i], i, version);
+        if (entry) {
+            entries.push(entry);
+        } else {
+            console.warn("Canvas " + i + " has no image service, skipping");
+        }
+    }
+
+    if (entries.length === 0) {
+        sendEvent({
+            type: "Error",
+            message: "Invalid IIIF manifest: no canvases with image services in " + manifestUrl
+        });
+        return null;
+    }
+
+    return { label: label, entries: entries };
+}
+
+/**
+ * Detect IIIF Presentation API version from the manifest's @context.
+ *
+ * @param {Object} manifest - The parsed JSON manifest.
+ * @returns {number|null} 2 for v2.1, 3 for v3.0, or null if unrecognized.
+ */
+function detectIiifVersion(manifest) {
+    var context = manifest["@context"];
+    if (!context) return null;
+
+    var contextStr = Array.isArray(context) ? context.join(" ") : String(context);
+
+    if (contextStr.indexOf("http://iiif.io/api/presentation/3") !== -1) {
+        return 3;
+    }
+    if (contextStr.indexOf("http://iiif.io/api/presentation/2") !== -1) {
+        return 2;
+    }
+    return null;
+}
+
+/**
+ * Extract a human-readable label from a IIIF manifest or canvas label field.
+ *
+ * v3.0 labels are language maps: {"en": ["Title"]} or {"none": ["Title"]}.
+ * v2.1 labels are plain strings, or objects with "@value"/"@language".
+ *
+ * @param {*} label - The raw label field from the manifest/canvas.
+ * @param {number} version - 2 or 3.
+ * @returns {string}
+ */
+function extractIiifLabel(label, version) {
+    if (!label) return "(untitled)";
+
+    if (typeof label === "string") return label;
+
+    if (version === 3) {
+        // Language map: pick first available language's first value.
+        var keys = Object.keys(label);
+        if (keys.length > 0) {
+            // Prefer "en" if available, otherwise take first key.
+            var lang = label["en"] ? "en" : keys[0];
+            var values = label[lang];
+            if (Array.isArray(values) && values.length > 0) {
+                return String(values[0]);
+            }
+        }
+        return "(untitled)";
+    }
+
+    // v2.1: could be {"@value": "Title", "@language": "en"} or array thereof.
+    if (label["@value"]) return String(label["@value"]);
+    if (Array.isArray(label) && label.length > 0) {
+        var first = label[0];
+        if (typeof first === "string") return first;
+        if (first && first["@value"]) return String(first["@value"]);
+    }
+
+    return "(untitled)";
+}
+
+/**
+ * Convert a IIIF canvas to an ImageSetEntry object.
+ *
+ * Returns null if the canvas has no usable image service.
+ *
+ * @param {Object} canvas - A IIIF canvas object.
+ * @param {number} index - 0-based index for fallback label.
+ * @param {number} version - 2 or 3.
+ * @returns {Object|null} An ImageSetEntry, or null if no image service found.
+ */
+function canvasToImageSetEntry(canvas, index, version) {
+    var canvasId = canvas["@id"] || canvas.id || ("canvas-" + index);
+    var canvasLabel = extractIiifLabel(canvas.label, version) ||
+        ("Canvas " + (index + 1));
+
+    var serviceUrl = null;
+
+    if (version === 3) {
+        // v3: canvas.items[0].items[0].body.service[0].id
+        serviceUrl = extractServiceUrlV3(canvas);
+    } else {
+        // v2.1: canvas.images[0].resource.service["@id"]
+        serviceUrl = extractServiceUrlV2(canvas);
+    }
+
+    if (!serviceUrl) return null;
+
+    // Normalize service URL: remove trailing slash.
+    serviceUrl = serviceUrl.replace(/\/+$/, "");
+
+    var infoJsonUrl = serviceUrl + "/info.json";
+
+    var thumbnailUrl = extractThumbnailUrl(canvas, version);
+    if (!thumbnailUrl) {
+        // Construct thumbnail from the image service.
+        thumbnailUrl = serviceUrl + "/full/,120/0/default.jpg";
+    }
+
+    return {
+        id: canvasId,
+        source: { type: "Iiif", info_json_url: infoJsonUrl },
+        label: canvasLabel,
+        thumbnail_url: thumbnailUrl
+    };
+}
+
+/**
+ * Extract image service URL from a v3.0 canvas.
+ *
+ * Returns null if the canvas structure is missing or has no service.
+ *
+ * @param {Object} canvas
+ * @returns {string|null}
+ */
+function extractServiceUrlV3(canvas) {
+    try {
+        var body = canvas.items[0].items[0].body;
+        if (!body) return null;
+
+        var service = body.service;
+        if (!service) return null;
+
+        // service can be an array or a single object.
+        var svc = Array.isArray(service) ? service[0] : service;
+        if (!svc) return null;
+
+        return svc.id || svc["@id"] || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Extract image service URL from a v2.1 canvas.
+ *
+ * Returns null if the canvas structure is missing or has no service.
+ *
+ * @param {Object} canvas
+ * @returns {string|null}
+ */
+function extractServiceUrlV2(canvas) {
+    try {
+        var resource = canvas.images[0].resource;
+        if (!resource) return null;
+
+        var service = resource.service;
+        if (!service) return null;
+
+        // service can be an array or a single object.
+        var svc = Array.isArray(service) ? service[0] : service;
+        if (!svc) return null;
+
+        return svc["@id"] || svc.id || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Extract a thumbnail URL from a canvas, if one is specified.
+ *
+ * @param {Object} canvas
+ * @param {number} version - 2 or 3.
+ * @returns {string|null} The thumbnail URL, or null if none specified.
+ */
+function extractThumbnailUrl(canvas, version) {
+    var thumb = canvas.thumbnail;
+    if (!thumb) return null;
+
+    if (version === 3) {
+        if (Array.isArray(thumb) && thumb.length > 0) {
+            return thumb[0].id || null;
+        }
+        return null;
+    }
+
+    // v2.1
+    if (typeof thumb === "string") return thumb;
+    if (thumb["@id"]) return thumb["@id"];
+    if (Array.isArray(thumb) && thumb.length > 0) {
+        return thumb[0]["@id"] || thumb[0].id || null;
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// Image set loading
 // ---------------------------------------------------------------------------
 
 /**

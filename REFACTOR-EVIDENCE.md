@@ -1,137 +1,84 @@
-# REFACTOR-EVIDENCE.md — Session 13
+# REFACTOR-EVIDENCE.md — Session 12
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (ImageSetEntry, LoadImageSet,
-SelectImage, ImageSetLoaded, ImageSelected), `crates/vitrine-server/src/lib.rs`
-(serve_thumbnail, ThumbQuery, /thumb/ route), `assets/bridge.js` (loadImageSet,
-selectImageById, selectImageByIndex, createThumbItem, thumbnailUrlForEntry,
-updateActiveThumb, loadImageSetEntry, setupImageSetKeyboardNavigation),
-`assets/viewer.html` (thumb-sidebar layout), `assets/viewer.css` (sidebar styles).
+**Examined:** `crates/vitrine-types/src/lib.rs` (LoadIiifManifest command
+variant, ManifestLoaded event variant), `assets/bridge.js` (loadIiifManifest,
+parseIiifManifest, detectIiifVersion, extractIiifLabel, canvasToImageSetEntry,
+extractServiceUrlV3, extractServiceUrlV2, extractThumbnailUrl, handleCommand
+dispatch), `crates/vitrine/examples/basic_viewer.rs` (manifest URL input,
+LoadManifest message, load_manifest method).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does `serve_thumbnail` hide?** Image decoding via the
-  `image` crate, aspect-ratio-preserving resize to a target height, JPEG
-  encoding at quality 80, and blocking-thread management via `spawn_blocking`.
-  Callers (bridge.js) see only `GET /thumb/{filename}?h=N`. Deep handler.
+- **What complexity does `loadIiifManifest` hide?** HTTP fetch of a remote
+  manifest, version detection (v2.1 vs v3.0), canvas extraction from different
+  manifest structures, label extraction from language maps, image service URL
+  extraction from deeply nested objects, thumbnail URL extraction with multiple
+  fallback strategies, ManifestLoaded event emission, and delegation to the
+  existing loadImageSet pipeline. Callers see one function call. Deep function.
 
-- **What complexity does `loadImageSet` hide?** Initial-index resolution from
-  `initial_id`, sidebar DOM construction with thumbnail images, entry loading
-  via the existing `loadImage` path, active-thumbnail highlight management,
-  and `ImageSetLoaded` event emission. The handleCommand dispatch sees a
-  single function call. Deep function.
+- **What complexity does `parseIiifManifest` hide?** Version-specific canvas
+  extraction, per-canvas service URL resolution, thumbnail extraction, and
+  error handling for manifests with no valid canvases. Returns a simple
+  {label, entries} object. Deep function.
 
-- **ImageSetEntry depth:** Wraps `ImageSource` with set-specific metadata
-  (id, label, thumbnail_url). It carries domain semantics — the id enables
-  round-trip to the app's domain model, thumbnail_url enables Session 12
-  IIIF manifest thumbnails. Justified.
+- **What complexity does `detectIiifVersion` hide?** @context field parsing
+  including arrays (v3.0 uses array contexts) and string comparison against
+  both v2 and v3 URI prefixes. Callers get 2, 3, or null.
 
-- **ThumbQuery:** One-field struct wrapping `Option<u32>`. Shallow, but
-  required by axum's `Query` extractor. Acceptable framework boilerplate.
+- **What complexity does `extractIiifLabel` hide?** Four distinct label
+  formats: plain string, v3.0 language map with preferred-language selection,
+  v2.1 @value object, and v2.1 array of @value objects. Callers get a string.
 
-- **Does any public function leak internal types?** No. `ImageSetEntry` is
-  pub, but it uses only pub types (`ImageSource`, `String`, `Option`).
-  `serve_thumbnail`, `ThumbQuery`, and all JS functions are internal.
+- **LoadIiifManifest/ManifestLoaded depth:** These are data variants on
+  existing enums (ViewerCommand, ViewerEvent). They carry enough fields
+  to fulfill their contract without leaking internal parsing details.
+  The manifest parsing happens entirely in bridge.js — Rust types only
+  carry the URL in and metadata out.
 
-- **Does every function do one thing?** Yes. `selectImageByIndex` selects;
-  `updateActiveThumb` highlights; `thumbnailUrlForEntry` computes a URL;
-  `createThumbItem` builds DOM. No "and" needed.
+**Red Flags checked:**
+1. Information leakage — None. The manifest JSON structure never appears in Rust types.
+2. Temporal decomposition — None. Parsing is a single atomic operation.
+3. Overexposure — None. Only manifest_url and initial_canvas_id exposed to Rust.
+4. Hard to name — No naming difficulties encountered.
+5. Hard to describe — Every function does one thing.
+6. Nonobvious code — Version detection via @context is non-obvious but explained in JSDoc.
 
-**Red Flags checked:** All 13.
-
-**Finding — Repetition (pre-existing, not new to Session 13):**
-The path-traversal guard + path-resolve pattern is repeated in `serve_raw_file`,
-`serve_thumbnail`, `serve_pdf_info`, and `serve_pdf_page`. A
-`resolve_image_path()` helper would eliminate 4 copies of:
-```rust
-if contains_path_traversal(&filename) {
-    return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
-}
-let file_path = state.image_directory.join(&filename);
-```
-Deferred to a future refactoring session — touching all handlers is out of
-scope for Session 13.
-
-**Changes:** None required for Session 13 scope.
+**No violations found.**
 
 ## Pass 2 — ARC names (surface)
 
-**Examined:** Every new name introduced in Session 13.
+**Names reviewed:**
+- `LoadIiifManifest` — IIIF is the standard abbreviation, Manifest is the
+  domain term. Passes misunderstanding test.
+- `ManifestLoaded` — follows established pattern (ImageLoaded, PdfLoaded,
+  ImageSetLoaded). Passes.
+- `manifest_url` — specific, distinguishes from info_json_url. Passes.
+- `initial_canvas_id` — mirrors initial_id from LoadImageSet. Passes.
+- `canvas_count` — clear meaning. Passes.
+- `loadIiifManifest` — JS naming convention, matches the command name. Passes.
+- `parseIiifManifest` — "parse" is the correct verb for structured data extraction.
+- `detectIiifVersion` — "detect" not "get" because it's heuristic (pattern matching).
+- `extractIiifLabel` — "extract" because it pulls a value from a complex structure.
+- `canvasToImageSetEntry` — conversion function naming pattern. Passes.
+- `extractServiceUrlV3/V2` — version suffix eliminates ambiguity. Passes.
+- `extractThumbnailUrl` — same pattern. Passes.
+- `load_manifest` (Rust) — follows existing load_image_set pattern. Passes.
+- `ManifestUrlChanged` (Rust) — follows ImagePathChanged pattern. Passes.
 
-**Misunderstanding test:**
-
-- `ImageSetEntry` — "entry in an image set." Could not mean anything else.
-  The word "entry" is a standard collection term. Pass.
-- `LoadImageSet` — command to "load an image set." Clear action + noun. Pass.
-- `SelectImage` — command to "select an image." Clear. Pass.
-- `ImageSetLoaded` — event: "the image set has been loaded." Past-tense
-  event pattern consistent with existing `ImageLoaded`, `PdfLoaded`. Pass.
-- `ImageSelected` — event: "an image was selected." Consistent pattern. Pass.
-- `thumbnail_url` — URL for a thumbnail. Clear. Pass.
-- `initial_id` — the id of the initially displayed image. Clear. Pass.
-- `serve_thumbnail` — serves a thumbnail. Consistent with `serve_raw_file`,
-  `serve_pdf_page`. Pass.
-- `ThumbQuery` — query parameters for the thumbnail endpoint. "Thumb" is
-  an established abbreviation (used in URL `/thumb/`). Pass.
-- `DEFAULT_THUMB_HEIGHT` — default height for thumbnails. Clear constant. Pass.
-- `THUMB_JPEG_QUALITY` — JPEG quality for thumbnails. Clear constant. Pass.
-- `_imageSet` (JS) — module-level state following existing `_pdfDoc` etc.
-  convention. Pass.
-- `_imageSetActiveIndex` (JS) — index of the active image in the set. Pass.
-- `loadImageSet` (JS) — matches Rust `LoadImageSet` command name. Pass.
-- `selectImageById` (JS) — clear: select by id. Pass.
-- `selectImageByIndex` (JS) — clear: select by index. Pass.
-- `createThumbItem` (JS) — creates a thumbnail sidebar item element. Pass.
-- `thumbnailUrlForEntry` (JS) — computes thumbnail URL for an entry. Pass.
-- `updateActiveThumb` (JS) — updates the active thumbnail highlight. Pass.
-- `loadImageSetEntry` (JS) — loads an image set entry. Pass.
-- `setupImageSetKeyboardNavigation` (JS) — consistent with existing
-  `setupPdfKeyboardNavigation`. Pass.
-
-**Banned words check:** No use of "data", "info", "item", "thing",
-"process", "handle" as standalone names. "item" appears in CSS class
-`thumb-item` which is a standard DOM naming pattern, not a variable name.
-
-**Scope proportionality:** All names are proportional to their scope.
-Constants are SCREAMING_CASE. Module-level JS state uses underscore prefix.
-
-**Changes:**
-- Renamed `ThumbQuery::h` → `ThumbQuery::height` with `#[serde(rename = "h")]`
-  to keep the URL parameter short while making the Rust field readable.
+**No banned words. No placeholder names. All pass misunderstanding test.**
 
 ## Pass 3 — ARC expression (surface)
 
-**Examined:** All new Rust code, JS functions, HTML, and CSS.
+- All JSDoc comments describe contracts (what the function does, parameters,
+  return values), not restating code.
+- Rust doc comments on LoadIiifManifest explain the full lifecycle: fetch,
+  parse, feed into LoadImageSet, ManifestLoaded before ImageSetLoaded.
+- Guard clauses used throughout: early returns on missing manifest_url,
+  empty canvases, no image service.
+- No nested conditionals deeper than 2 levels.
+- Each function does one thing at one level of abstraction.
+- Decision comment added on version detection heuristic (@context matching).
 
-**Guard clauses:**
-- `serve_thumbnail`: path traversal → 400 (early return). Good.
-- `loadImageSet`: empty images → Error event (early return). Good.
-- `selectImageById`: no set → Error event (early return). Good.
-- `selectImageByIndex`: out of bounds or same index → silent return. Good.
-- `loadImageSetEntry`: null set or out of bounds → silent return. Good.
-
-**Comments audit:**
-- No comments restating code found.
-- Decision comments present: "Clear overlays from previous image" in
-  `loadImageSetEntry`, "Direct LoadImage clears any active image set" in
-  handleCommand, "Only active in image mode to avoid conflict with PDF
-  arrow key navigation" in keyboard handler.
-- All section separators follow existing bridge.js convention.
-
-**Nesting:** Maximum nesting depth is 2 (loop inside function). No deeply
-nested code in any new function.
-
-**One function, one thing:** Verified. `loadImageSet` could be argued to do
-multiple things (store set, render sidebar, load image, emit event), but
-these are sequential steps of a single coherent action. Splitting would
-create temporal coupling. Acceptable.
-
-**Changes:**
-- Removed 3 restating comments in `loadImageSet` (lines 1749, 1760, 1770)
-  and replaced one with a decision comment explaining default-then-override.
-- Added decision comment on `selectImageByIndex` re-select guard (line 1882).
-- Added decision comment on `DEFAULT_THUMB_HEIGHT = 120` explaining the
-  relationship to CSS `max-height: 100px` (retina overshoot).
-- Added decision comment on `FilterType::Triangle` choice (quality/speed
-  tradeoff for thumbnail-sized images).
+**No violations found.**

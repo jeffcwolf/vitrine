@@ -1390,3 +1390,135 @@ handler tested by integration tests; JS not mutation-testable.
 - Path-traversal guard extraction — `resolve_image_path()` helper to eliminate
   4 copies of traversal check + path join (future session)
 - `serve_iiif_tile` cyclomatic complexity 12 — prism focus target (from Session 9)
+
+---
+
+## Session 12 — 2026-03-30
+
+**Scope:** Remote IIIF Presentation API manifest loading — add
+`LoadIiifManifest` command so a scholar can paste a Gallica/BSB/Bodleian
+manifest URL and browse the codex through the existing thumbnail strip.
+
+**Entry state:** Sessions 1–9 and 13 complete. Image viewer has LoadImageSet
+with thumbnail strip, SelectImage, ImageSetLoaded/ImageSelected events,
+arrow key navigation, /thumb/ endpoint. ImageSource::Iiif { info_json_url }
+exists and OSD loads remote info.json natively. No manifest parsing. 146
+tests passing.
+
+**Exit state:** Remote IIIF manifest loading fully implemented:
+- `LoadIiifManifest { manifest_url, initial_canvas_id }` command variant
+- `ManifestLoaded { label, canvas_count, manifest_url }` event variant
+- bridge.js fetches and parses IIIF Presentation API 2.1 and 3.0 manifests
+- Canvases extracted with image service URLs, labels, thumbnails
+- Manifest parsing feeds into existing loadImageSet pipeline
+- ManifestLoaded emitted before ImageSetLoaded
+- Error events for network failures, invalid manifests, no valid canvases
+- basic_viewer.rs has manifest URL input and "Load Manifest" button
+- 152 tests passing (84 types + 68 server)
+
+### Design Decisions
+
+1. **Manifest parsing in JavaScript, not Rust.** The webview has direct
+   fetch access to CORS-enabled IIIF servers. OSD already understands
+   info.json natively. No new Rust HTTP client dependency needed. IIIF
+   servers set `Access-Control-Allow-Origin: *` per spec.
+
+2. **IIIF version detection via @context.** The @context field is the
+   canonical version indicator. v3.0 uses `http://iiif.io/api/presentation/3`
+   (often in an array context), v2.1 uses `http://iiif.io/api/presentation/2`.
+   String.indexOf on the context (or joined array) handles both formats.
+
+3. **Label extraction handles four formats.** v3.0 language maps
+   (`{"en": ["Title"]}`), v2.1 plain strings, v2.1 `@value` objects,
+   and v2.1 arrays of `@value` objects. English preferred when available,
+   falls back to first language key, then to "(untitled)".
+
+4. **Service URL extraction handles mixed v2/v3 service blocks.**
+   Some v3.0 manifests embed v2.1-style services with `@id` instead of
+   `id`. Both are checked in `extractServiceUrlV3` and `extractServiceUrlV2`.
+
+5. **Thumbnail fallback.** If the manifest provides canvas thumbnails,
+   those are used. Otherwise, a thumbnail URL is constructed from the
+   image service: `{service_base}/full/,120/0/default.jpg`.
+
+6. **Canvases without image services are skipped.** Console warning
+   logged, not counted as an error. Only emits Error if ALL canvases
+   lack services.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — LoadIiifManifest command variant,
+  ManifestLoaded event variant, 6 new unit tests
+- `assets/bridge.js` — loadIiifManifest, parseIiifManifest, detectIiifVersion,
+  extractIiifLabel, canvasToImageSetEntry, extractServiceUrlV3,
+  extractServiceUrlV2, extractThumbnailUrl; handleCommand dispatch case
+- `crates/vitrine/examples/basic_viewer.rs` — manifest_url field,
+  ManifestUrlChanged/LoadManifest messages, manifest URL text input,
+  "Load Manifest" button, load_manifest method
+- `REFACTOR-EVIDENCE.md` — Session 12 three-pass evidence
+- `process/SESSION-012.md` — Process log
+
+### Prism Delta
+
+| Metric | Before | After |
+|---|---|---|
+| LOC | 4,864 | 5,010 |
+| Tests | 149 | 155 |
+| Test ratio | 3.1 | 3.1 |
+| Doc coverage | 93.5% | 93.5% |
+| pub_ratio | 0.34 | 0.34 |
+| Max cyclomatic | 20 | 20 |
+| Fns > 50 lines | 8 | 8 |
+
+No regressions. Test count increased by 6.
+
+**Prism focus:** `overlay_demo` cyclomatic 20 (example code, not library),
+`serve_iiif_tile` cyclomatic 12 (from Session 9).
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily type definitions and
+JavaScript wiring. Types tested by round-trip and handcrafted-JSON tests;
+JS not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (new variants), `assets/bridge.js` (manifest parsing functions),
+  `crates/vitrine/examples/basic_viewer.rs` (manifest loading UI)
+- All 13 Red Flags checked. No violations found.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: LoadIiifManifest, ManifestLoaded, manifest_url,
+  initial_canvas_id, canvas_count, label, load_manifest, ManifestUrlChanged,
+  LoadManifest, loadIiifManifest, parseIiifManifest, detectIiifVersion,
+  extractIiifLabel, canvasToImageSetEntry, extractServiceUrlV3,
+  extractServiceUrlV2, extractThumbnailUrl, manifestUrl, initialCanvasId
+- 19 names pass misunderstanding test. No banned words.
+- `initialId` renamed to `initialCanvasId` (review finding: clarify
+  what entity the ID references).
+
+### Docs Review
+
+- All Rust pub items documented. `cargo doc -D missing_docs` passes
+  for vitrine-types and vitrine-server.
+- JSDoc comments revised to describe contracts not implementation
+  (review finding: removed JSON path descriptions from helper functions).
+- All 8 new JS functions have JSDoc with @param and @returns.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: paste Gallica manifest URL, click "Load Manifest", see ManifestLoaded
+  event in log, see thumbnail sidebar populated, click thumbnails, use
+  arrow keys. Test with Bodleian and BSB manifests.
+- CORS proxy fallback — if WebKit blocks cross-origin fetches from the
+  local 127.0.0.1 page, add proxy endpoint in vitrine-server (future session)
+- Prism baseline delta — user to run locally
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)

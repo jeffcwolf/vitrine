@@ -32,6 +32,7 @@ struct App {
     manager: Option<ViewerManager>,
     viewer_id: Option<ViewerId>,
     image_path: String,
+    manifest_url: String,
     event_log: Vec<String>,
 }
 
@@ -43,7 +44,9 @@ enum Message {
     ClearOverlays,
     NavigateToCenter,
     LoadImageSet,
+    LoadManifest,
     ImagePathChanged(String),
+    ManifestUrlChanged(String),
     Tick,
 }
 
@@ -53,6 +56,7 @@ impl App {
             manager: None,
             viewer_id: None,
             image_path: String::new(),
+            manifest_url: String::new(),
             event_log: Vec::new(),
         };
         (app, Task::none())
@@ -63,6 +67,10 @@ impl App {
             Message::ImagePathChanged(path) => {
                 self.image_path = path;
             }
+            Message::ManifestUrlChanged(url) => {
+                self.manifest_url = url;
+            }
+            Message::LoadManifest => self.load_manifest(),
             Message::OpenViewer => self.open_viewer(),
             Message::CloseViewer => self.close_viewer(),
             Message::AddTestOverlays => self.add_test_overlays(),
@@ -112,12 +120,16 @@ impl App {
         let input =
             text_input("Image file path...", &self.image_path).on_input(Message::ImagePathChanged);
 
+        let manifest_input = text_input("IIIF manifest URL...", &self.manifest_url)
+            .on_input(Message::ManifestUrlChanged);
+
         let buttons = row![
             button("Open Viewer").on_press(Message::OpenViewer),
             button("Add Overlays").on_press(Message::AddTestOverlays),
             button("Clear").on_press(Message::ClearOverlays),
             button("Navigate").on_press(Message::NavigateToCenter),
             button("Load Set").on_press(Message::LoadImageSet),
+            button("Load Manifest").on_press(Message::LoadManifest),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);
@@ -136,7 +148,10 @@ impl App {
 
         let log = scrollable(log_content).height(iced::Length::Fill);
 
-        column![input, buttons, log].spacing(10).padding(20).into()
+        column![input, manifest_input, buttons, log]
+            .spacing(10)
+            .padding(20)
+            .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -310,6 +325,19 @@ impl App {
         });
         self.event_log
             .push(format!("Sent LoadImageSet with {count} images"));
+    }
+
+    fn load_manifest(&mut self) {
+        if self.manifest_url.is_empty() {
+            self.event_log.push("No manifest URL entered".into());
+            return;
+        }
+        self.send_to_viewer(ViewerCommand::LoadIiifManifest {
+            manifest_url: self.manifest_url.clone(),
+            initial_canvas_id: None,
+        });
+        self.event_log
+            .push(format!("Sent LoadIiifManifest: {}", self.manifest_url));
     }
 
     fn send_to_viewer(&self, command: ViewerCommand) {
