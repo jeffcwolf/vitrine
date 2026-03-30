@@ -32,3 +32,11 @@ GREEN event_image_set_loaded_has_type_tag
 GREEN event_image_selected_round_trip
 GREEN event_image_selected_from_handcrafted_json
 GREEN image_set_entry_round_trip_arbitrary (proptest)
+RED   thumb_endpoint_returns_resized_jpeg — expected: GET /thumb/photo.png returns JPEG with height ≤ 120
+RED   thumb_endpoint_returns_404_for_missing_file — expected: 404 for nonexistent file
+RED   thumb_endpoint_rejects_path_traversal — expected: 400 for path traversal
+RED   thumb_endpoint_respects_height_param — expected: ?h=80 returns image with height ≤ 80
+GREEN thumb_endpoint_returns_resized_jpeg
+GREEN thumb_endpoint_returns_404_for_missing_file
+GREEN thumb_endpoint_rejects_path_traversal
+GREEN thumb_endpoint_respects_height_param

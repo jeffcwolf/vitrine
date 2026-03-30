@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
 use tokio::task::JoinHandle;
@@ -271,6 +271,72 @@ async fn serve_raw_file(
             (StatusCode::NOT_FOUND, "file not found").into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "read error").into_response(),
+    }
+}
+
+/// Query parameters for the `/thumb/{filename}` endpoint.
+#[derive(serde::Deserialize)]
+struct ThumbQuery {
+    /// Target thumbnail height in pixels. Defaults to 120.
+    h: Option<u32>,
+}
+
+/// Default thumbnail height in pixels when no `?h=` parameter is provided.
+const DEFAULT_THUMB_HEIGHT: u32 = 120;
+
+/// JPEG encoding quality for thumbnails (0–100).
+const THUMB_JPEG_QUALITY: u8 = 80;
+
+/// Handler for `GET /thumb/{filename}`.
+///
+/// Decodes the image, resizes it to fit within the requested height
+/// (preserving aspect ratio), and serves the result as JPEG.
+async fn serve_thumbnail(
+    State(state): State<AppState>,
+    Path(filename): Path<String>,
+    Query(query): Query<ThumbQuery>,
+) -> impl IntoResponse {
+    if contains_path_traversal(&filename) {
+        return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
+    }
+
+    let file_path = state.image_directory.join(&filename);
+    let target_height = query.h.unwrap_or(DEFAULT_THUMB_HEIGHT);
+
+    // Decode and resize on a blocking thread to avoid starving the async runtime.
+    let result = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let img = image::open(&file_path).map_err(|e| format!("decode error: {e}"))?;
+        let resized = img.resize(
+            u32::MAX,
+            target_height,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut buf,
+            THUMB_JPEG_QUALITY,
+        );
+        resized
+            .write_with_encoder(encoder)
+            .map_err(|e| format!("encode error: {e}"))?;
+        Ok(buf.into_inner())
+    })
+    .await;
+
+    match result {
+        Ok(Ok(jpeg_bytes)) => {
+            let mut response = (StatusCode::OK, jpeg_bytes).into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            response
+        }
+        Ok(Err(_)) => (StatusCode::NOT_FOUND, "file not found or decode error").into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task join error: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -639,6 +705,7 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
     let app = axum::Router::new()
         .route("/health", axum::routing::get(|| async { "ok" }))
         .route("/raw/{filename}", axum::routing::get(serve_raw_file))
+        .route("/thumb/{filename}", axum::routing::get(serve_thumbnail))
         .route("/pdf/{filename}/info", axum::routing::get(serve_pdf_info))
         .route(
             "/pdf/{filename}/page/{page_number}",
@@ -1393,6 +1460,101 @@ startxref
         );
         let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thumb_endpoint_returns_resized_jpeg() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!("http://127.0.0.1:{}/thumb/photo.png", handle.port());
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/jpeg",
+            "thumbnails must be served as JPEG"
+        );
+        let body = response.bytes().await.expect("body should be bytes");
+        assert_eq!(&body[..2], &[0xFF, 0xD8], "response should be JPEG");
+
+        // Decode and verify dimensions — height should be ≤ 120 (default).
+        let img = image::load_from_memory(&body).expect("should decode JPEG");
+        assert!(
+            img.height() <= 120,
+            "thumbnail height should be ≤ 120, got {}",
+            img.height()
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thumb_endpoint_returns_404_for_missing_file() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/thumb/nonexistent.jpg",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thumb_endpoint_rejects_path_traversal() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/thumb/..%2F..%2Fetc%2Fpasswd",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thumb_endpoint_respects_height_param() {
+        let test_dir = create_test_png_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let url = format!(
+            "http://127.0.0.1:{}/thumb/photo.png?h=80",
+            handle.port()
+        );
+
+        let response = reqwest::get(&url).await.expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let body = response.bytes().await.expect("body should be bytes");
+        let img = image::load_from_memory(&body).expect("should decode JPEG");
+        assert!(
+            img.height() <= 80,
+            "thumbnail height should be ≤ 80 with ?h=80, got {}",
+            img.height()
+        );
 
         handle.shutdown().await;
     }
