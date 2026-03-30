@@ -36,3 +36,21 @@ REFACTOR Pass 2 (ARC names) — LoadIiifManifest, ManifestLoaded,
          misunderstanding test. Follow existing naming patterns.
 REFACTOR Pass 3 (ARC expression) — doc comments explain contracts,
          no restating comments. Clean.
+DECISION  bridge.js loadIiifManifest implementation:
+          1. fetch manifest_url, detect v2.1 vs v3.0 via @context
+          2. Extract canvases from items (v3) or sequences[0].canvases (v2.1)
+          3. For each canvas: extract id, label, image service URL, thumbnail
+          4. Build ImageSetEntry array, emit ManifestLoaded, then feed into
+             existing loadImageSet path
+GREEN bridge.js: loadIiifManifest, parseIiifManifest, detectIiifVersion,
+      extractIiifLabel, canvasToImageSetEntry, extractServiceUrlV3,
+      extractServiceUrlV2, extractThumbnailUrl — all implemented
+GREEN handleCommand: "LoadIiifManifest" case dispatches to loadIiifManifest
+REFACTOR Pass 1 (Ousterhout) — loadIiifManifest is deep: hides all
+         manifest parsing behind single entry point. Helpers each do
+         one thing. No Red Flags.
+REFACTOR Pass 2 (ARC names) — extractServiceUrlV3/V2 clearly version-
+         specific. canvasToImageSetEntry describes conversion. detectIiifVersion
+         not getVersion. All pass misunderstanding test.
+REFACTOR Pass 3 (ARC expression) — JSDoc contracts, guard clauses,
+         no restating comments. Clean.
