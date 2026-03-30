@@ -40,3 +40,7 @@ GREEN thumb_endpoint_returns_resized_jpeg
 GREEN thumb_endpoint_returns_404_for_missing_file
 GREEN thumb_endpoint_rejects_path_traversal
 GREEN thumb_endpoint_respects_height_param
+DECISION  Thumbnail sidebar: 140px wide, vertical, left side — matches task spec
+DECISION  loadImage called from handleCommand clears _imageSet; called from loadImageSetEntry preserves it
+DECISION  Arrow key navigation in image set: ArrowRight/Down = next, ArrowLeft/Up = previous, stops at boundaries
+DECISION  Only active in _currentMode === "image" to avoid conflict with PDF arrow key navigation

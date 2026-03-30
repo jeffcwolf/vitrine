@@ -49,6 +49,16 @@ var _pdfFilename = null;
 var _pdfHasText = false;
 
 // ---------------------------------------------------------------------------
+// Image set state
+// ---------------------------------------------------------------------------
+
+/** @type {Array<Object>|null} The current image set entries, or null if no set loaded. */
+var _imageSet = null;
+
+/** @type {number} Index of the currently active image in the set (-1 if no set). */
+var _imageSetActiveIndex = -1;
+
+// ---------------------------------------------------------------------------
 // Overlay storage
 // ---------------------------------------------------------------------------
 
@@ -818,6 +828,9 @@ function handleCommand(commandJson) {
 
         switch (type) {
             case "LoadImage":
+                // Direct LoadImage clears any active image set.
+                _imageSet = null;
+                _imageSetActiveIndex = -1;
                 loadImage(commandJson);
                 break;
 
@@ -866,6 +879,14 @@ function handleCommand(commandJson) {
                 highlightRegion(commandJson);
                 break;
 
+            case "LoadImageSet":
+                loadImageSet(commandJson);
+                break;
+
+            case "SelectImage":
+                selectImageById(commandJson.id);
+                break;
+
             case "SetDrawingMode":
                 setDrawingMode(commandJson);
                 break;
@@ -898,6 +919,13 @@ function loadImage(command) {
 
     // Switch from PDF mode to image mode if needed.
     switchToImageMode();
+
+    // When a direct LoadImage is used (not from an image set), clear set state
+    // and hide the thumbnail sidebar.
+    if (_imageSet === null) {
+        var sidebar = document.getElementById("thumb-sidebar");
+        if (sidebar) sidebar.style.display = "none";
+    }
 
     var statusEl = document.getElementById("status");
 
@@ -1699,6 +1727,225 @@ function setupPdfKeyboardNavigation() {
 
 // Initialize PDF keyboard navigation.
 setupPdfKeyboardNavigation();
+
+// ---------------------------------------------------------------------------
+// Image set management
+// ---------------------------------------------------------------------------
+
+/**
+ * Load a batch of images with a navigable thumbnail strip.
+ * Stores the set, renders thumbnails in the sidebar, and loads the initial image.
+ * @param {Object} command - {images: [...], initial_id: string|null}
+ */
+function loadImageSet(command) {
+    var images = command.images;
+    if (!images || images.length === 0) {
+        sendEvent({ type: "Error", message: "LoadImageSet: empty image set" });
+        return;
+    }
+
+    _imageSet = images;
+
+    // Determine initial image index.
+    var initialIndex = 0;
+    if (command.initial_id) {
+        for (var i = 0; i < images.length; i++) {
+            if (images[i].id === command.initial_id) {
+                initialIndex = i;
+                break;
+            }
+        }
+    }
+
+    // Show the thumbnail sidebar.
+    var sidebar = document.getElementById("thumb-sidebar");
+    if (sidebar) {
+        sidebar.style.display = "";
+        sidebar.innerHTML = "";
+        for (var j = 0; j < images.length; j++) {
+            sidebar.appendChild(createThumbItem(images[j], j));
+        }
+    }
+
+    // Load the initial image.
+    _imageSetActiveIndex = initialIndex;
+    loadImageSetEntry(initialIndex);
+    updateActiveThumb(initialIndex);
+
+    sendEvent({
+        type: "ImageSetLoaded",
+        count: images.length,
+        active_id: images[initialIndex].id
+    });
+}
+
+/**
+ * Create a thumbnail sidebar item element for an image set entry.
+ * @param {Object} entry - ImageSetEntry from the set.
+ * @param {number} index - Index in the set.
+ * @returns {HTMLElement}
+ */
+function createThumbItem(entry, index) {
+    var item = document.createElement("div");
+    item.className = "thumb-item";
+    item.dataset.index = index;
+    item.dataset.id = entry.id;
+
+    var img = document.createElement("img");
+    img.src = thumbnailUrlForEntry(entry);
+    img.alt = entry.label || entry.id;
+    item.appendChild(img);
+
+    var label = document.createElement("div");
+    label.className = "thumb-label";
+    label.textContent = entry.label || entry.id;
+    item.appendChild(label);
+
+    item.addEventListener("click", function () {
+        selectImageByIndex(index);
+    });
+
+    return item;
+}
+
+/**
+ * Compute the thumbnail URL for an image set entry.
+ * Uses the explicit thumbnail_url if provided, otherwise constructs one
+ * from the source type.
+ * @param {Object} entry - ImageSetEntry
+ * @returns {string}
+ */
+function thumbnailUrlForEntry(entry) {
+    if (entry.thumbnail_url) {
+        return entry.thumbnail_url;
+    }
+
+    var source = entry.source;
+    switch (source.type) {
+        case "LocalDirect":
+        case "LocalTiled": {
+            var filename = extractFilename(source.file_path);
+            return "/thumb/" + encodeURIComponent(filename) + "?h=120";
+        }
+        case "Iiif": {
+            // IIIF Image API thumbnail: full region, height 120
+            var baseUrl = source.info_json_url.replace(/\/info\.json$/, "");
+            return baseUrl + "/full/,120/0/default.jpg";
+        }
+        default:
+            return "";
+    }
+}
+
+/**
+ * Load the image at the given index in the current set.
+ * Clears overlays and loads via the existing loadImage path.
+ * @param {number} index - 0-based index in _imageSet.
+ */
+function loadImageSetEntry(index) {
+    if (!_imageSet || index < 0 || index >= _imageSet.length) return;
+
+    // Clear overlays from previous image.
+    window._overlays = [];
+    redrawOverlays();
+
+    var entry = _imageSet[index];
+    loadImage({ source: entry.source });
+}
+
+/**
+ * Select an image by its id in the current set.
+ * @param {string} id - The entry id.
+ */
+function selectImageById(id) {
+    if (!_imageSet) {
+        sendEvent({ type: "Error", message: "SelectImage: no image set loaded" });
+        return;
+    }
+
+    for (var i = 0; i < _imageSet.length; i++) {
+        if (_imageSet[i].id === id) {
+            selectImageByIndex(i);
+            return;
+        }
+    }
+    sendEvent({ type: "Error", message: "SelectImage: id not found: " + id });
+}
+
+/**
+ * Select an image by its index in the current set.
+ * Updates the active thumbnail, loads the image, and emits ImageSelected.
+ * @param {number} index - 0-based index.
+ */
+function selectImageByIndex(index) {
+    if (!_imageSet || index < 0 || index >= _imageSet.length) return;
+    if (index === _imageSetActiveIndex) return;
+
+    _imageSetActiveIndex = index;
+    loadImageSetEntry(index);
+    updateActiveThumb(index);
+
+    sendEvent({
+        type: "ImageSelected",
+        id: _imageSet[index].id,
+        index: index
+    });
+}
+
+/**
+ * Update the active thumbnail highlight in the sidebar.
+ * @param {number} activeIndex - Index of the now-active thumbnail.
+ */
+function updateActiveThumb(activeIndex) {
+    var sidebar = document.getElementById("thumb-sidebar");
+    if (!sidebar) return;
+
+    var items = sidebar.getElementsByClassName("thumb-item");
+    for (var i = 0; i < items.length; i++) {
+        if (i === activeIndex) {
+            items[i].classList.add("active");
+        } else {
+            items[i].classList.remove("active");
+        }
+    }
+
+    // Scroll the active thumbnail into view.
+    if (items[activeIndex]) {
+        items[activeIndex].scrollIntoView({ block: "nearest" });
+    }
+}
+
+/**
+ * Set up keyboard navigation for image sets (arrow keys).
+ * Stops at boundaries (no wrapping).
+ */
+function setupImageSetKeyboardNavigation() {
+    document.addEventListener("keydown", function (event) {
+        if (!_imageSet || _imageSet.length <= 1) return;
+        // Only handle arrow keys when in image mode (not PDF modes).
+        if (_currentMode !== "image") return;
+
+        switch (event.key) {
+            case "ArrowRight":
+            case "ArrowDown":
+                event.preventDefault();
+                if (_imageSetActiveIndex < _imageSet.length - 1) {
+                    selectImageByIndex(_imageSetActiveIndex + 1);
+                }
+                break;
+            case "ArrowLeft":
+            case "ArrowUp":
+                event.preventDefault();
+                if (_imageSetActiveIndex > 0) {
+                    selectImageByIndex(_imageSetActiveIndex - 1);
+                }
+                break;
+        }
+    });
+}
+
+// Initialize image set keyboard navigation.
+setupImageSetKeyboardNavigation();
 
 // ---------------------------------------------------------------------------
 // Coordinate round-trip validation (SPEC Risk 3)
