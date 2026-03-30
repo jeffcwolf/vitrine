@@ -312,10 +312,8 @@ async fn serve_thumbnail(
             image::imageops::FilterType::Triangle,
         );
         let mut buf = std::io::Cursor::new(Vec::new());
-        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
-            &mut buf,
-            THUMB_JPEG_QUALITY,
-        );
+        let encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, THUMB_JPEG_QUALITY);
         resized
             .write_with_encoder(encoder)
             .map_err(|e| format!("encode error: {e}"))?;
@@ -1503,10 +1501,7 @@ startxref
             cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
-        let url = format!(
-            "http://127.0.0.1:{}/thumb/nonexistent.jpg",
-            handle.port()
-        );
+        let url = format!("http://127.0.0.1:{}/thumb/nonexistent.jpg", handle.port());
 
         let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 404);
@@ -1541,10 +1536,7 @@ startxref
             cache_dir: None,
         };
         let handle = start(config).await.expect("server should start");
-        let url = format!(
-            "http://127.0.0.1:{}/thumb/photo.png?h=80",
-            handle.port()
-        );
+        let url = format!("http://127.0.0.1:{}/thumb/photo.png?h=80", handle.port());
 
         let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 200);

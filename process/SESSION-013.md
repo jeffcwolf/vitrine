@@ -44,3 +44,15 @@ DECISION  Thumbnail sidebar: 140px wide, vertical, left side — matches task sp
 DECISION  loadImage called from handleCommand clears _imageSet; called from loadImageSetEntry preserves it
 DECISION  Arrow key navigation in image set: ArrowRight/Down = next, ArrowLeft/Up = previous, stops at boundaries
 DECISION  Only active in _currentMode === "image" to avoid conflict with PDF arrow key navigation
+REFACTOR  Pass 1 (Ousterhout): all 13 Red Flags checked; repetition in path-traversal guard noted as pre-existing, deferred
+REFACTOR  Pass 2 (ARC names): misunderstanding test on 21 new names, all pass; no banned words
+REFACTOR  Pass 3 (ARC expression): no restating comments; decision comments present; guard clauses correct
+GATE  cargo fmt --check — PASS (vitrine-types, vitrine-server)
+GATE  cargo clippy -- -D warnings — PASS (vitrine-types, vitrine-server)
+GATE  cargo test — PASS (146 tests: 78 types + 68 server)
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc — PASS (vitrine-types, vitrine-server)
+GATE  livery/bin/lint-rules — FAIL (check 4: doc coverage, pre-existing; requires webkit2gtk for full workspace)
+GATE  scripts/validate.sh — FAIL (pre-existing; requires webkit2gtk)
+DEFER  Full workspace compilation — requires webkit2gtk/gdk-3.0 (user runs on macOS)
+DEFER  Prism baseline delta — user to run locally
+DEFER  Path-traversal guard extraction — resolve_image_path() helper for future session
