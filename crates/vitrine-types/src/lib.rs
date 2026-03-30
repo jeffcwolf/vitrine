@@ -52,7 +52,7 @@ impl Default for ViewerConfig {
 /// Determines whether the image is fetched from a remote IIIF endpoint,
 /// served through the built-in tile server, or served directly as a
 /// single file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ImageSource {
     /// A remote IIIF Image API `info.json` URL.
@@ -170,6 +170,32 @@ pub struct Overlay {
     pub interactive: bool,
 }
 
+/// A single image within a batch image set.
+///
+/// Wraps an `ImageSource` with set-specific metadata: an application-defined
+/// identifier, an optional display label for the thumbnail strip, and an
+/// optional pre-generated thumbnail URL. When `thumbnail_url` is `None`,
+/// the viewer generates a thumbnail from the source automatically.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageSetEntry {
+    /// Application-defined identifier for this image within the set.
+    /// Returned in `ImageSelected` events so the app can map back to
+    /// its domain model.
+    pub id: String,
+    /// How to load the full-resolution image. Reuses the existing
+    /// `ImageSource` enum — `LocalDirect`, `LocalTiled`, and `Iiif`
+    /// all work within an image set.
+    pub source: ImageSource,
+    /// Display label shown below or beside the thumbnail.
+    /// Falls back to the filename or a 1-based index if `None`.
+    pub label: Option<String>,
+    /// Explicit URL for a pre-generated thumbnail. If `None`, the viewer
+    /// constructs a thumbnail URL from the source:
+    /// - `LocalDirect`/`LocalTiled`: `/thumb/{filename}?h=120`
+    /// - `Iiif`: `{base}/full/,120/0/default.jpg`
+    pub thumbnail_url: Option<String>,
+}
+
 /// Commands sent from the Iced app to a viewer window via the IPC bridge.
 ///
 /// Each variant is serialized as JSON with a `"type"` field matching the
@@ -247,6 +273,19 @@ pub enum ViewerCommand {
         style: OverlayStyle,
         /// Group name assigned to user-drawn overlays (for batch clearing).
         group: Option<String>,
+    },
+    /// Load a batch of images with a navigable thumbnail strip.
+    LoadImageSet {
+        /// The ordered list of images in the set.
+        images: Vec<ImageSetEntry>,
+        /// Which image to display initially (by `id`). If `None` or not
+        /// found, defaults to the first image.
+        initial_id: Option<String>,
+    },
+    /// Switch the active image in the current set (programmatic navigation).
+    SelectImage {
+        /// The `id` of the image to display.
+        id: String,
     },
     /// Apply a visual theme to the viewer.
     SetTheme {
@@ -326,6 +365,21 @@ pub enum ViewerEvent {
         text: String,
         /// The page number where the selection occurred (0-indexed).
         page: u32,
+    },
+    /// A batch image set has been loaded and the thumbnail strip is visible.
+    ImageSetLoaded {
+        /// Total number of images in the set.
+        count: u32,
+        /// The `id` of the initially active image.
+        active_id: String,
+    },
+    /// The active image in the set changed (user clicked a thumbnail,
+    /// pressed an arrow key, or the app sent `SelectImage`).
+    ImageSelected {
+        /// The `id` of the now-active image.
+        id: String,
+        /// The 0-based index of the now-active image in the set.
+        index: u32,
     },
     /// A non-recoverable error occurred in the viewer.
     Error {
@@ -1035,6 +1089,69 @@ mod tests {
         }
     }
 
+    // --- ImageSetEntry ---
+
+    #[test]
+    fn image_set_entry_round_trip() {
+        let entry = ImageSetEntry {
+            id: "page-001".into(),
+            source: ImageSource::LocalDirect {
+                file_path: PathBuf::from("/images/page1.jpg"),
+            },
+            label: Some("Page 1".into()),
+            thumbnail_url: Some("http://example.com/thumb/page1.jpg".into()),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: ImageSetEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "page-001");
+        assert_eq!(back.label.as_deref(), Some("Page 1"));
+        assert_eq!(
+            back.thumbnail_url.as_deref(),
+            Some("http://example.com/thumb/page1.jpg")
+        );
+        match back.source {
+            ImageSource::LocalDirect { file_path } => {
+                assert_eq!(file_path, PathBuf::from("/images/page1.jpg"));
+            }
+            other => panic!("expected LocalDirect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_set_entry_minimal_round_trip() {
+        let entry = ImageSetEntry {
+            id: "img-a".into(),
+            source: ImageSource::Iiif {
+                info_json_url: "https://iiif.example.com/img/info.json".into(),
+            },
+            label: None,
+            thumbnail_url: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: ImageSetEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "img-a");
+        assert_eq!(back.label, None);
+        assert_eq!(back.thumbnail_url, None);
+    }
+
+    #[test]
+    fn image_set_entry_has_source_type_tag() {
+        let entry = ImageSetEntry {
+            id: "test".into(),
+            source: ImageSource::LocalTiled {
+                file_path: PathBuf::from("/big.tiff"),
+            },
+            label: None,
+            thumbnail_url: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["source"]["type"], "LocalTiled",
+            "ImageSetEntry should preserve nested ImageSource type tag"
+        );
+    }
+
     // --- VitrineTypesError ---
 
     #[test]
@@ -1084,6 +1201,138 @@ mod tests {
         let json = r#"{"type": "Close"}"#;
         let cmd: ViewerCommand = serde_json::from_str(json).unwrap();
         assert!(matches!(cmd, ViewerCommand::Close));
+    }
+
+    // --- LoadImageSet ---
+
+    #[test]
+    fn command_load_image_set_round_trip() {
+        let cmd = ViewerCommand::LoadImageSet {
+            images: vec![
+                ImageSetEntry {
+                    id: "p1".into(),
+                    source: ImageSource::LocalDirect {
+                        file_path: PathBuf::from("/img/p1.jpg"),
+                    },
+                    label: Some("Page 1".into()),
+                    thumbnail_url: None,
+                },
+                ImageSetEntry {
+                    id: "p2".into(),
+                    source: ImageSource::LocalTiled {
+                        file_path: PathBuf::from("/img/p2.tiff"),
+                    },
+                    label: None,
+                    thumbnail_url: Some("/thumb/p2.jpg".into()),
+                },
+            ],
+            initial_id: Some("p2".into()),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::LoadImageSet { images, initial_id } => {
+                assert_eq!(images.len(), 2);
+                assert_eq!(images[0].id, "p1");
+                assert_eq!(images[1].id, "p2");
+                assert_eq!(initial_id.as_deref(), Some("p2"));
+            }
+            other => panic!("expected LoadImageSet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_load_image_set_has_type_tag() {
+        let cmd = ViewerCommand::LoadImageSet {
+            images: vec![],
+            initial_id: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "LoadImageSet",
+            "LoadImageSet must have type tag for JS dispatch"
+        );
+    }
+
+    // --- SelectImage ---
+
+    #[test]
+    fn command_select_image_round_trip() {
+        let cmd = ViewerCommand::SelectImage {
+            id: "page-003".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SelectImage { id } => assert_eq!(id, "page-003"),
+            other => panic!("expected SelectImage, got {other:?}"),
+        }
+    }
+
+    // --- ImageSetLoaded ---
+
+    #[test]
+    fn event_image_set_loaded_round_trip() {
+        let event = ViewerEvent::ImageSetLoaded {
+            count: 5,
+            active_id: "first".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ImageSetLoaded { count, active_id } => {
+                assert_eq!(count, 5);
+                assert_eq!(active_id, "first");
+            }
+            other => panic!("expected ImageSetLoaded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_image_set_loaded_has_type_tag() {
+        let event = ViewerEvent::ImageSetLoaded {
+            count: 1,
+            active_id: "a".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "ImageSetLoaded",
+            "ImageSetLoaded must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    // --- ImageSelected ---
+
+    #[test]
+    fn event_image_selected_round_trip() {
+        let event = ViewerEvent::ImageSelected {
+            id: "page-007".into(),
+            index: 6,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ImageSelected { id, index } => {
+                assert_eq!(id, "page-007");
+                assert_eq!(index, 6);
+            }
+            other => panic!("expected ImageSelected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_image_selected_from_handcrafted_json() {
+        let json = r#"{"type": "ImageSelected", "id": "canvas-3", "index": 2}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::ImageSelected { id, index } => {
+                assert_eq!(id, "canvas-3");
+                assert_eq!(index, 2);
+            }
+            other => panic!("expected ImageSelected, got {other:?}"),
+        }
     }
 
     // --- SetDrawingMode ---
@@ -1469,6 +1718,27 @@ mod proptests {
             let json = serde_json::to_string(&overlay).unwrap();
             let back: Overlay = serde_json::from_str(&json).unwrap();
             prop_assert_eq!(back.data.unwrap(), data);
+        }
+
+        #[test]
+        fn image_set_entry_round_trip_arbitrary(
+            id in "[a-z0-9]{1,16}",
+            label in proptest::option::of("[A-Za-z ]{1,20}"),
+            thumb in proptest::option::of("https?://[a-z]{1,8}\\.com/[a-z]{1,8}"),
+        ) {
+            let entry = ImageSetEntry {
+                id,
+                source: ImageSource::LocalDirect {
+                    file_path: PathBuf::from("/test/img.jpg"),
+                },
+                label,
+                thumbnail_url: thumb,
+            };
+            let json = serde_json::to_string(&entry).unwrap();
+            let back: ImageSetEntry = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(entry.id, back.id);
+            prop_assert_eq!(entry.label, back.label);
+            prop_assert_eq!(entry.thumbnail_url, back.thumbnail_url);
         }
 
         #[test]

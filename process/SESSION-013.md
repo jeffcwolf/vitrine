@@ -1,0 +1,34 @@
+READ  livery/CLAUDE-base.md
+READ  CLAUDE.md
+READ  SPEC.md
+READ  ARCHITECTURE.md
+READ  SESSIONS.md (last 2 entries — Sessions 8, 9)
+READ  crates/vitrine-types/src/lib.rs — current types and tests
+READ  assets/bridge.js — handleCommand, loadImage, overlay system
+READ  assets/viewer.html — current layout
+READ  crates/vitrine/examples/basic_viewer.rs — current example
+DECISION  ImageSetEntry fields: id (String), source (ImageSource), label (Option<String>), thumbnail_url (Option<String>) — reuses ImageSource per task spec
+DECISION  Arrow keys in image set: stop at boundaries (no wrap) — simpler, more predictable for scholars navigating document sets
+DECISION  Thumbnail height default: 120px — matches task spec, reasonable for sidebar thumbnails
+RED   image_set_entry_round_trip — expected: ImageSetEntry serializes and deserializes with all fields
+RED   image_set_entry_minimal_round_trip — expected: ImageSetEntry with None optionals round-trips
+RED   image_set_entry_has_source_type_tag — expected: nested ImageSource type tag preserved
+RED   command_load_image_set_round_trip — expected: LoadImageSet with images and initial_id round-trips
+RED   command_load_image_set_has_type_tag — expected: type tag "LoadImageSet"
+RED   command_select_image_round_trip — expected: SelectImage with id round-trips
+RED   event_image_set_loaded_round_trip — expected: ImageSetLoaded with count and active_id round-trips
+RED   event_image_set_loaded_has_type_tag — expected: type tag "ImageSetLoaded"
+RED   event_image_selected_round_trip — expected: ImageSelected with id and index round-trips
+RED   event_image_selected_from_handcrafted_json — expected: deserialize from JS-style JSON
+RED   image_set_entry_round_trip_arbitrary (proptest) — expected: arbitrary id/label/thumb round-trip
+GREEN image_set_entry_round_trip
+GREEN image_set_entry_minimal_round_trip
+GREEN image_set_entry_has_source_type_tag
+GREEN command_load_image_set_round_trip
+GREEN command_load_image_set_has_type_tag
+GREEN command_select_image_round_trip
+GREEN event_image_set_loaded_round_trip
+GREEN event_image_set_loaded_has_type_tag
+GREEN event_image_selected_round_trip
+GREEN event_image_selected_from_handcrafted_json
+GREEN image_set_entry_round_trip_arbitrary (proptest)
