@@ -1,0 +1,69 @@
+name: vitrine
+description: "A Rust library crate that gives Iced desktop applications a full-featured viewer window for high-resolution images and PDFs, with IIIF tile loading, deep zoom, annotation overlays, and user-drawn selections."
+status: in-development
+category: library
+language: rust
+forge: github
+visibility: private
+tags: [iced, iiif, manuscripts, deep-zoom, pdf, rust-library]
+notes: "Not a standalone app — a library dependency for Iced applications. Used by Quire and Scribe. Wraps wry/OpenSeadragon/PDF.js behind a clean Rust IPC API."
+created: ""
+last_touched: ""
+# ── Website publication (functionsandfolios.com) ──────────────────────────────
+website:
+  publish: true
+  slug: vitrine
+  order: 99
+  category: "Open-Source Tools"
+  audience: "Rust developers building Iced desktop applications that need image and PDF viewing with IIIF support"
+  platform: [macOS, Windows, Linux]
+  license: MIT
+  internal_url: "/digital-projects/vitrine"
+  video_url: ""
+  download_url: ""
+  screenshots: []
+  description_long: |
+    Vitrine is a Rust library crate that gives any Iced desktop application
+    a full-featured viewer window for high-resolution images and PDF
+    documents. It wires together wry (native webviews), OpenSeadragon
+    (deep-zoom tiled viewing), and PDF.js (interactive PDF rendering) behind
+    a clean IPC bridge with a Rust API designed for Iced's message-passing
+    architecture.
+
+    The problem it solves: the individual pieces for a high-quality document
+    viewer exist, but no library integrates them for Iced applications. Vitrine
+    eliminates weeks of integration work — add one crate dependency and get
+    IIIF support, deep zoom, overlays, and PDF rendering.
+
+    ## Key Features
+
+    - **Deep-zoom pan and zoom** — OpenSeadragon-based tiled viewing for
+      examination of high-resolution images at full detail
+    - **IIIF Image API support** — load images from remote IIIF endpoints
+      or serve local files through a built-in localhost IIIF server with
+      tile pyramid generation and caching
+    - **Annotation overlays** — send rectangles, circles, and polygons from
+      the Iced app; overlays render on the canvas and stay positioned during
+      pan and zoom
+    - **User-drawn annotations** — users draw bounding boxes and selection
+      regions directly on the image; coordinates are sent back to the Iced
+      app via a normalized 0.0–1.0 coordinate system
+    - **PDF viewing** — interactive mode (text selection, search, navigation)
+      for born-digital PDFs; rasterized mode (served through the IIIF tile
+      pipeline with full overlay support) for scanned documents
+    - **Multiple simultaneous windows** — each window has an independent
+      command/event channel managed through a `ViewerManager` facade
+    - **Fully self-contained** — all JavaScript dependencies (OpenSeadragon,
+      PDF.js) are vendored and embedded at compile time; no CDN fetches,
+      works with network disabled
+
+    ## Design Constraints
+
+    Vitrine is a library, not a standalone application. The consuming Iced
+    app never depends on wry, axum, or any JavaScript library directly —
+    all integration goes through the `vitrine` facade crate. The localhost
+    server binds to `127.0.0.1` only and is never network-accessible.
+
+    ## Status
+
+    In active development. Used internally by Quire and Scribe.
