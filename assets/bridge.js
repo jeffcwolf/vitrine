@@ -1746,7 +1746,7 @@ function loadImageSet(command) {
 
     _imageSet = images;
 
-    // Determine initial image index.
+    // Default to first image; override if initial_id matches an entry.
     var initialIndex = 0;
     if (command.initial_id) {
         for (var i = 0; i < images.length; i++) {
@@ -1757,7 +1757,6 @@ function loadImageSet(command) {
         }
     }
 
-    // Show the thumbnail sidebar.
     var sidebar = document.getElementById("thumb-sidebar");
     if (sidebar) {
         sidebar.style.display = "";
@@ -1767,7 +1766,6 @@ function loadImageSet(command) {
         }
     }
 
-    // Load the initial image.
     _imageSetActiveIndex = initialIndex;
     loadImageSetEntry(initialIndex);
     updateActiveThumb(initialIndex);
@@ -1879,6 +1877,7 @@ function selectImageById(id) {
  */
 function selectImageByIndex(index) {
     if (!_imageSet || index < 0 || index >= _imageSet.length) return;
+    // Skip re-selection to avoid redundant image reload and event noise.
     if (index === _imageSetActiveIndex) return;
 
     _imageSetActiveIndex = index;

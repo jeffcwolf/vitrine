@@ -278,10 +278,13 @@ async fn serve_raw_file(
 #[derive(serde::Deserialize)]
 struct ThumbQuery {
     /// Target thumbnail height in pixels. Defaults to 120.
-    h: Option<u32>,
+    #[serde(rename = "h")]
+    height: Option<u32>,
 }
 
 /// Default thumbnail height in pixels when no `?h=` parameter is provided.
+/// 120px allows the CSS `max-height: 100px` to downscale for standard displays
+/// while providing sufficient resolution for 2x retina screens.
 const DEFAULT_THUMB_HEIGHT: u32 = 120;
 
 /// JPEG encoding quality for thumbnails (0–100).
@@ -301,7 +304,7 @@ async fn serve_thumbnail(
     }
 
     let file_path = state.image_directory.join(&filename);
-    let target_height = query.h.unwrap_or(DEFAULT_THUMB_HEIGHT);
+    let target_height = query.height.unwrap_or(DEFAULT_THUMB_HEIGHT);
 
     // Decode and resize on a blocking thread to avoid starving the async runtime.
     let result = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
@@ -309,6 +312,8 @@ async fn serve_thumbnail(
         let resized = img.resize(
             u32::MAX,
             target_height,
+            // Triangle (bilinear) balances quality and speed for thumbnails.
+            // Lanczos3 is sharper but ~3x slower; not worth it at ≤120px.
             image::imageops::FilterType::Triangle,
         );
         let mut buf = std::io::Cursor::new(Vec::new());

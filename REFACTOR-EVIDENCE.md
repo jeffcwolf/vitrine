@@ -96,7 +96,9 @@ scope for Session 13.
 **Scope proportionality:** All names are proportional to their scope.
 Constants are SCREAMING_CASE. Module-level JS state uses underscore prefix.
 
-**Changes:** None required.
+**Changes:**
+- Renamed `ThumbQuery::h` → `ThumbQuery::height` with `#[serde(rename = "h")]`
+  to keep the URL parameter short while making the Rust field readable.
 
 ## Pass 3 — ARC expression (surface)
 
@@ -125,4 +127,11 @@ multiple things (store set, render sidebar, load image, emit event), but
 these are sequential steps of a single coherent action. Splitting would
 create temporal coupling. Acceptable.
 
-**Changes:** None required.
+**Changes:**
+- Removed 3 restating comments in `loadImageSet` (lines 1749, 1760, 1770)
+  and replaced one with a decision comment explaining default-then-override.
+- Added decision comment on `selectImageByIndex` re-select guard (line 1882).
+- Added decision comment on `DEFAULT_THUMB_HEIGHT = 120` explaining the
+  relationship to CSS `max-height: 100px` (retina overshoot).
+- Added decision comment on `FilterType::Triangle` choice (quality/speed
+  tradeoff for thumbnail-sized images).
