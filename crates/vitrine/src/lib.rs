@@ -14,8 +14,8 @@ use std::collections::HashMap;
 // only depend on `vitrine` — these re-exports provide the full vocabulary.
 pub use vitrine_server::ServerConfig;
 pub use vitrine_types::{
-    ImageSetEntry, ImageSource, Overlay, OverlayGeometry, OverlayStyle, PdfMode, Region,
-    ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
+    ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay, OverlayGeometry,
+    OverlayStyle, PdfMode, Region, ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
 };
 
 /// Top-level manager that coordinates viewer windows and the local server.

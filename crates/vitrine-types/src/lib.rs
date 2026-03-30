@@ -196,6 +196,25 @@ pub struct ImageSetEntry {
     pub thumbnail_url: Option<String>,
 }
 
+/// A named group of metadata key-value pairs displayed together
+/// in the metadata panel under a section heading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetadataSection {
+    /// Section heading (e.g., "Image", "EXIF", "IIIF", "Document").
+    pub heading: String,
+    /// Ordered list of key-value pairs in this section.
+    pub entries: Vec<MetadataEntry>,
+}
+
+/// A single key-value pair in a metadata section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetadataEntry {
+    /// Display label (e.g., "Dimensions", "Camera", "Attribution").
+    pub key: String,
+    /// Display value. Plain text — no HTML or Markdown.
+    pub value: String,
+}
+
 /// Commands sent from the Iced app to a viewer window via the IPC bridge.
 ///
 /// Each variant is serialized as JSON with a `"type"` field matching the
@@ -304,6 +323,30 @@ pub enum ViewerCommand {
         /// The `id` of the image to display.
         id: String,
     },
+    /// Set metadata key-value pairs to display in the viewer's metadata panel.
+    ///
+    /// The metadata panel is a collapsible sidebar that shows contextual
+    /// information about the currently loaded content. The consuming app
+    /// controls what appears — Vitrine displays it without interpretation.
+    ///
+    /// Sending this command replaces any previously set metadata. Send with
+    /// an empty `sections` vec to clear the panel.
+    ///
+    /// Metadata is organized into named sections. Each section contains
+    /// an ordered list of key-value pairs.
+    SetMetadata {
+        /// Ordered list of metadata sections to display.
+        sections: Vec<MetadataSection>,
+    },
+    /// Show or hide the metadata panel.
+    ///
+    /// The panel also has a toggle button in the viewer UI, so the scholar
+    /// can show/hide it independently. This command allows the consuming
+    /// app to set the initial state.
+    SetMetadataVisible {
+        /// Whether the metadata panel should be visible.
+        visible: bool,
+    },
     /// Apply a visual theme to the viewer.
     SetTheme {
         /// Theme name or configuration string.
@@ -408,6 +451,11 @@ pub enum ViewerEvent {
         id: String,
         /// The 0-based index of the now-active image in the set.
         index: u32,
+    },
+    /// The metadata panel visibility changed (scholar toggled it).
+    MetadataPanelToggled {
+        /// Whether the panel is now visible.
+        visible: bool,
     },
     /// A non-recoverable error occurred in the viewer.
     Error {
@@ -1549,6 +1597,189 @@ mod tests {
                 assert_eq!(id, "annot-99");
             }
             other => panic!("expected OverlayDeleted, got {other:?}"),
+        }
+    }
+
+    // --- MetadataSection ---
+
+    #[test]
+    fn metadata_section_round_trip() {
+        let section = MetadataSection {
+            heading: "Image".into(),
+            entries: vec![
+                MetadataEntry {
+                    key: "Dimensions".into(),
+                    value: "4096 x 3072".into(),
+                },
+                MetadataEntry {
+                    key: "Format".into(),
+                    value: "JPEG".into(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&section).unwrap();
+        let back: MetadataSection = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.heading, "Image");
+        assert_eq!(back.entries.len(), 2);
+        assert_eq!(back.entries[0].key, "Dimensions");
+        assert_eq!(back.entries[0].value, "4096 x 3072");
+        assert_eq!(back.entries[1].key, "Format");
+        assert_eq!(back.entries[1].value, "JPEG");
+    }
+
+    #[test]
+    fn metadata_section_empty_entries_round_trip() {
+        let section = MetadataSection {
+            heading: "Empty".into(),
+            entries: vec![],
+        };
+        let json = serde_json::to_string(&section).unwrap();
+        let back: MetadataSection = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.heading, "Empty");
+        assert!(back.entries.is_empty());
+    }
+
+    // --- MetadataEntry ---
+
+    #[test]
+    fn metadata_entry_round_trip() {
+        let entry = MetadataEntry {
+            key: "Camera".into(),
+            value: "Canon EOS R5".into(),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: MetadataEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.key, "Camera");
+        assert_eq!(back.value, "Canon EOS R5");
+    }
+
+    // --- SetMetadata ---
+
+    #[test]
+    fn command_set_metadata_round_trip() {
+        let cmd = ViewerCommand::SetMetadata {
+            sections: vec![
+                MetadataSection {
+                    heading: "Document".into(),
+                    entries: vec![MetadataEntry {
+                        key: "Title".into(),
+                        value: "Codex Aureus".into(),
+                    }],
+                },
+                MetadataSection {
+                    heading: "EXIF".into(),
+                    entries: vec![
+                        MetadataEntry {
+                            key: "Camera".into(),
+                            value: "Phase One".into(),
+                        },
+                        MetadataEntry {
+                            key: "ISO".into(),
+                            value: "200".into(),
+                        },
+                    ],
+                },
+            ],
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetMetadata { sections } => {
+                assert_eq!(sections.len(), 2);
+                assert_eq!(sections[0].heading, "Document");
+                assert_eq!(sections[0].entries.len(), 1);
+                assert_eq!(sections[1].heading, "EXIF");
+                assert_eq!(sections[1].entries.len(), 2);
+            }
+            other => panic!("expected SetMetadata, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_metadata_has_type_tag() {
+        let cmd = ViewerCommand::SetMetadata { sections: vec![] };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "SetMetadata",
+            "SetMetadata must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_set_metadata_empty_clears_panel() {
+        let cmd = ViewerCommand::SetMetadata { sections: vec![] };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetMetadata { sections } => {
+                assert!(sections.is_empty(), "empty sections should clear the panel");
+            }
+            other => panic!("expected SetMetadata, got {other:?}"),
+        }
+    }
+
+    // --- SetMetadataVisible ---
+
+    #[test]
+    fn command_set_metadata_visible_round_trip() {
+        let cmd = ViewerCommand::SetMetadataVisible { visible: true };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetMetadataVisible { visible } => {
+                assert!(visible);
+            }
+            other => panic!("expected SetMetadataVisible, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_metadata_visible_has_type_tag() {
+        let cmd = ViewerCommand::SetMetadataVisible { visible: false };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "SetMetadataVisible",
+            "SetMetadataVisible must have type tag for JS dispatch"
+        );
+    }
+
+    // --- MetadataPanelToggled ---
+
+    #[test]
+    fn event_metadata_panel_toggled_round_trip() {
+        let event = ViewerEvent::MetadataPanelToggled { visible: true };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::MetadataPanelToggled { visible } => {
+                assert!(visible);
+            }
+            other => panic!("expected MetadataPanelToggled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_metadata_panel_toggled_has_type_tag() {
+        let event = ViewerEvent::MetadataPanelToggled { visible: false };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "MetadataPanelToggled",
+            "MetadataPanelToggled must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_metadata_panel_toggled_from_handcrafted_json() {
+        let json = r#"{"type": "MetadataPanelToggled", "visible": true}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::MetadataPanelToggled { visible } => {
+                assert!(visible);
+            }
+            other => panic!("expected MetadataPanelToggled, got {other:?}"),
         }
     }
 

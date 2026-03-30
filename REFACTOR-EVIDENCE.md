@@ -1,84 +1,84 @@
-# REFACTOR-EVIDENCE.md — Session 12
+# REFACTOR-EVIDENCE.md — Session 16
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (LoadIiifManifest command
-variant, ManifestLoaded event variant), `assets/bridge.js` (loadIiifManifest,
-parseIiifManifest, detectIiifVersion, extractIiifLabel, canvasToImageSetEntry,
-extractServiceUrlV3, extractServiceUrlV2, extractThumbnailUrl, handleCommand
-dispatch), `crates/vitrine/examples/basic_viewer.rs` (manifest URL input,
-LoadManifest message, load_manifest method).
+**Examined:** `crates/vitrine-types/src/lib.rs` (MetadataSection,
+MetadataEntry structs, SetMetadata and SetMetadataVisible command variants,
+MetadataPanelToggled event variant), `assets/bridge.js` (setMetadata,
+setMetadataVisible, setupMetadataToggle, setIntrinsicMetadata,
+renderMetadataPanel, resizeViewerForPanels, clearMetadata,
+populateImageIntrinsicMetadata, populateManifestIntrinsicMetadata,
+populatePdfIntrinsicMetadata, formatSourceType), `assets/viewer.html`
+(metadata panel layout), `assets/viewer.css` (metadata panel styles),
+`crates/vitrine/examples/basic_viewer.rs` (SendTestMetadata, ToggleMetadata).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does `loadIiifManifest` hide?** HTTP fetch of a remote
-  manifest, version detection (v2.1 vs v3.0), canvas extraction from different
-  manifest structures, label extraction from language maps, image service URL
-  extraction from deeply nested objects, thumbnail URL extraction with multiple
-  fallback strategies, ManifestLoaded event emission, and delegation to the
-  existing loadImageSet pipeline. Callers see one function call. Deep function.
+- **What complexity does the metadata panel hide?** The bridge.js metadata
+  subsystem hides DOM rendering of sections and entries, intrinsic metadata
+  auto-population from three different content types (image, IIIF manifest,
+  PDF), panel visibility toggling with OSD resize coordination, and the
+  separation between intrinsic and app-provided metadata. Callers on the
+  Rust side send one SetMetadata command and get a rendered panel.
 
-- **What complexity does `parseIiifManifest` hide?** Version-specific canvas
-  extraction, per-canvas service URL resolution, thumbnail extraction, and
-  error handling for manifests with no valid canvases. Returns a simple
-  {label, entries} object. Deep function.
+- **Were at least two alternative designs considered?** (1) Metadata as
+  an OSD overlay on the image — rejected because text readability would
+  suffer during zoom/pan. (2) Metadata as a right sidebar (chosen) —
+  coexists with existing thumbnail strip, provides stable reading surface.
+  (3) Metadata in a tooltip on hover — rejected as too ephemeral for
+  scholars examining content.
 
-- **What complexity does `detectIiifVersion` hide?** @context field parsing
-  including arrays (v3.0 uses array contexts) and string comparison against
-  both v2 and v3 URI prefixes. Callers get 2, 3, or null.
+- **Does every function do one thing?** Yes. `setMetadata` stores sections.
+  `renderMetadataPanel` renders DOM. `setMetadataVisible` toggles visibility.
+  `populateImageIntrinsicMetadata` sets image-specific intrinsic data.
+  Each function has a single responsibility.
 
-- **What complexity does `extractIiifLabel` hide?** Four distinct label
-  formats: plain string, v3.0 language map with preferred-language selection,
-  v2.1 @value object, and v2.1 array of @value objects. Callers get a string.
-
-- **LoadIiifManifest/ManifestLoaded depth:** These are data variants on
-  existing enums (ViewerCommand, ViewerEvent). They carry enough fields
-  to fulfill their contract without leaking internal parsing details.
-  The manifest parsing happens entirely in bridge.js — Rust types only
-  carry the URL in and metadata out.
+- **Are there pass-through methods?** No. `setMetadataVisible` does three
+  things (update state, update DOM, emit event) which are correctly bundled
+  as a single semantic operation.
 
 **Red Flags checked:**
-1. Information leakage — None. The manifest JSON structure never appears in Rust types.
-2. Temporal decomposition — None. Parsing is a single atomic operation.
-3. Overexposure — None. Only manifest_url and initial_canvas_id exposed to Rust.
-4. Hard to name — No naming difficulties encountered.
-5. Hard to describe — Every function does one thing.
-6. Nonobvious code — Version detection via @context is non-obvious but explained in JSDoc.
 
-**No violations found.**
+- RF1 (Shallow Module): MetadataSection/MetadataEntry are data types in the
+  vocabulary crate — shallow by design, same as ImageSetEntry (justified per
+  ADR-001).
+- RF2 (Information Leakage): No internal DOM structure leaks through the
+  IPC boundary. Rust sees only sections and entries.
+- RF3 (Temporal Decomposition): Not applicable — metadata operations are
+  independent commands, not sequential stages.
+- RF4 (Overexposure): MetadataSection and MetadataEntry fields are all
+  necessary — heading, entries, key, value. No unnecessary public surface.
+- RF5–RF13: Not applicable to data types and DOM manipulation code.
 
 ## Pass 2 — ARC names (surface)
 
-**Names reviewed:**
-- `LoadIiifManifest` — IIIF is the standard abbreviation, Manifest is the
-  domain term. Passes misunderstanding test.
-- `ManifestLoaded` — follows established pattern (ImageLoaded, PdfLoaded,
-  ImageSetLoaded). Passes.
-- `manifest_url` — specific, distinguishes from info_json_url. Passes.
-- `initial_canvas_id` — mirrors initial_id from LoadImageSet. Passes.
-- `canvas_count` — clear meaning. Passes.
-- `loadIiifManifest` — JS naming convention, matches the command name. Passes.
-- `parseIiifManifest` — "parse" is the correct verb for structured data extraction.
-- `detectIiifVersion` — "detect" not "get" because it's heuristic (pattern matching).
-- `extractIiifLabel` — "extract" because it pulls a value from a complex structure.
-- `canvasToImageSetEntry` — conversion function naming pattern. Passes.
-- `extractServiceUrlV3/V2` — version suffix eliminates ambiguity. Passes.
-- `extractThumbnailUrl` — same pattern. Passes.
-- `load_manifest` (Rust) — follows existing load_image_set pattern. Passes.
-- `ManifestUrlChanged` (Rust) — follows ImagePathChanged pattern. Passes.
+**Names reviewed:** MetadataSection, MetadataEntry, SetMetadata,
+SetMetadataVisible, MetadataPanelToggled, heading, entries, key, value,
+visible, sections, setMetadata, setMetadataVisible, setupMetadataToggle,
+setIntrinsicMetadata, renderMetadataPanel, resizeViewerForPanels,
+clearMetadata, populateImageIntrinsicMetadata,
+populateManifestIntrinsicMetadata, populatePdfIntrinsicMetadata,
+formatSourceType, _metadataSections, _intrinsicMetadataSections,
+_metadataPanelVisible, SendTestMetadata, ToggleMetadata.
 
-**No banned words. No placeholder names. All pass misunderstanding test.**
+**Misunderstanding test:** All names pass. "MetadataSection" unambiguously
+means a section of metadata. "intrinsic" vs app-provided metadata is clear
+from usage context. "populate" prefix indicates auto-generation of data.
+
+**Banned words:** None found. No "Manager", "Handler", "Helper", etc.
+
+**Scope-proportionality:** Public types have precise noun phrases.
+JS module variables use underscore prefix per existing convention.
 
 ## Pass 3 — ARC expression (surface)
 
-- All JSDoc comments describe contracts (what the function does, parameters,
-  return values), not restating code.
-- Rust doc comments on LoadIiifManifest explain the full lifecycle: fetch,
-  parse, feed into LoadImageSet, ManifestLoaded before ImageSetLoaded.
-- Guard clauses used throughout: early returns on missing manifest_url,
-  empty canvases, no image service.
-- No nested conditionals deeper than 2 levels.
-- Each function does one thing at one level of abstraction.
-- Decision comment added on version detection heuristic (@context matching).
+**Comments:** No restating comments added. Decision comments present:
+- bridge.js: "Delay to let the flex layout settle before telling OSD to
+  resize" explains the setTimeout(50ms).
+- TRAPS field in commit message records the same rationale for persistence.
 
-**No violations found.**
+**Guard clauses:** renderMetadataPanel returns early if content element
+not found. populateImageIntrinsicMetadata checks for valid image set entry.
+
+**One function, one thing:** Each metadata function has a single responsibility.
+No function needs an "and" in its description.

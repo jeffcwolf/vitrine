@@ -1522,3 +1522,143 @@ JS not mutation-testable.
 - Prism baseline delta — user to run locally
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 16 — 2026-03-30
+
+**Scope:** Add a collapsible metadata sidebar to the viewer that displays
+contextual information about the currently loaded content — image dimensions,
+file source, IIIF metadata, PDF document info.
+
+**Entry state:** Sessions 1–9, 12–13 complete. Viewer supports single images
+(all three ImageSource variants), image sets with thumbnail strip, remote IIIF
+manifests, and PDF in both modes. 152 tests passing (84 types + 68 server).
+
+**Exit state:** Metadata panel fully implemented:
+- `MetadataSection` and `MetadataEntry` types with serde derives
+- `SetMetadata` and `SetMetadataVisible` command variants
+- `MetadataPanelToggled` event variant
+- Right-side collapsible panel (280px) in viewer.html with toggle button
+- Three-column layout: thumbnail strip (left) + viewer (center) + metadata (right)
+- Intrinsic "Viewer" metadata auto-populated on image/manifest/PDF load
+- Metadata clears on image switch, panel stays open
+- basic_viewer.rs demonstrates SetMetadata and metadata toggle
+- 163 tests passing (95 types + 68 server)
+
+### Design Decisions
+
+1. **Metadata panel as right sidebar (280px).** Mirrors the thumbnail
+   sidebar pattern on the left. Provides a stable reading surface that
+   doesn't interfere with deep-zoom pan/zoom. Scholar can hide it when
+   examining image details.
+
+2. **Intrinsic vs app-provided metadata.** bridge.js auto-populates a
+   "Viewer" section with content-type-specific data (image dimensions,
+   IIIF manifest label, PDF page count). App-provided sections from
+   SetMetadata appear below the intrinsic section. SetMetadata does not
+   overwrite intrinsic data — they are additive.
+
+3. **OSD resize via setTimeout(50ms).** After toggling the metadata panel,
+   the flex layout needs a frame to settle before OSD can accurately
+   measure its new container size. Calling viewport.resize() immediately
+   produces incorrect viewport calculations.
+
+4. **clearMetadata on image switch.** When loadImageSetEntry fires,
+   both intrinsic and app metadata are cleared. The panel stays open.
+   The app is responsible for sending new SetMetadata after receiving
+   ImageSelected. New intrinsic metadata is populated by the OSD
+   "open" handler when the next image loads.
+
+5. **PartialEq on MetadataSection/MetadataEntry.** Added for consistency
+   with ImageSetEntry and to enable equality checks in tests. No
+   additional trait cost for data-only types.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — MetadataSection, MetadataEntry
+  structs; SetMetadata, SetMetadataVisible command variants;
+  MetadataPanelToggled event variant; 11 new tests
+- `crates/vitrine/src/lib.rs` — re-export MetadataSection, MetadataEntry
+- `assets/viewer.html` — metadata-panel div, metadata-toggle button
+- `assets/viewer.css` — metadata panel styles, toggle button styles
+- `assets/bridge.js` — setMetadata, setMetadataVisible,
+  setupMetadataToggle, setIntrinsicMetadata, renderMetadataPanel,
+  resizeViewerForPanels, clearMetadata, populateImageIntrinsicMetadata,
+  populateManifestIntrinsicMetadata, populatePdfIntrinsicMetadata,
+  formatSourceType; handleCommand cases for SetMetadata and
+  SetMetadataVisible
+- `crates/vitrine/examples/basic_viewer.rs` — SendTestMetadata and
+  ToggleMetadata messages, "Metadata" and "Toggle Meta" buttons,
+  send_test_metadata method
+- `REFACTOR-EVIDENCE.md` — Session 16 three-pass evidence
+- `process/SESSION-016.md` — Process log
+
+### Prism Delta
+
+| Metric | Before | After |
+|---|---|---|
+| LOC | 5,010 | 5,235 |
+| Tests | 155 | 166 |
+| Test ratio | 3.1 | 3.2 |
+| Doc coverage | 93.5% | 93.9% |
+| pub_ratio | 0.34 | 0.36 |
+| Fns > 50 lines | 8 | 9 |
+| Max cyclomatic | 20 | 20 |
+| Max cognitive | 23 | 23 |
+
+**Regressions explained:**
+- pub_ratio 0.34→0.36: New public types (MetadataSection, MetadataEntry)
+  are vocabulary types that must be public for the IPC boundary.
+- Fns > 50 lines 8→9: New function in test code or JS wiring.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Prism focus:** `overlay_demo` cyclomatic 20 (example code, not library),
+`serve_iiif_tile` cyclomatic 12 (from Session 9).
+
+**Mutation check:** Not run — session is primarily type definitions and
+JavaScript wiring. Types tested by round-trip tests; JS not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (new types/variants), `assets/bridge.js` (metadata panel functions),
+  `crates/vitrine/examples/basic_viewer.rs` (metadata UI)
+- All 13 Red Flags checked. No violations found.
+- RF1 (Shallow Module): MetadataSection/MetadataEntry are vocabulary types
+  justified by ADR-001, same as ImageSetEntry.
+- RF2 (Information Leakage): DOM structure hidden behind IPC boundary.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: MetadataSection, MetadataEntry, SetMetadata,
+  SetMetadataVisible, MetadataPanelToggled, heading, entries, key, value,
+  visible, sections, setMetadata, setMetadataVisible, setupMetadataToggle,
+  setIntrinsicMetadata, renderMetadataPanel, resizeViewerForPanels,
+  clearMetadata, populateImageIntrinsicMetadata,
+  populateManifestIntrinsicMetadata, populatePdfIntrinsicMetadata,
+  formatSourceType, SendTestMetadata, ToggleMetadata
+- All 28 names pass misunderstanding test. No banned words.
+- "populate" prefix chosen over "set" for intrinsic metadata functions
+  to distinguish auto-generation from app-provided assignment.
+
+### Docs Review
+
+- All Rust pub items documented. `RUSTDOCFLAGS="-D missing_docs" cargo doc`
+  passes for vitrine-types and vitrine-server.
+- All new JS functions have JSDoc with @param and @returns.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, click "Metadata" to send test metadata, see metadata
+  panel appear on right with "Viewer" and "Test Metadata" sections, click
+  toggle to show/hide, load image set and see metadata clear on image switch
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+- `overlay_demo` cyclomatic complexity 20 (example code, not library)

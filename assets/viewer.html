@@ -16,6 +16,12 @@
             <div id="osd-container" style="width:100%; height:100%;"></div>
             <!-- PDF.js container — shown for interactive PDFs -->
             <div id="pdf-container" style="display:none; width:100%; height:100%; overflow:auto;"></div>
+            <!-- Metadata panel toggle button -->
+            <button id="metadata-toggle" title="Toggle metadata panel">&#9432;</button>
+        </div>
+        <!-- Metadata panel — right sidebar, hidden by default -->
+        <div id="metadata-panel" style="display:none;">
+            <div id="metadata-content"></div>
         </div>
     </div>
     <div id="status">Waiting for content...</div>

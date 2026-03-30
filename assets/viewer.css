@@ -66,6 +66,82 @@ html, body {
     white-space: nowrap;
 }
 
+/* Metadata panel (right sidebar) */
+#metadata-panel {
+    width: 280px;
+    height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: #222;
+    border-left: 1px solid #444;
+    flex-shrink: 0;
+    font-family: sans-serif;
+    font-size: 13px;
+    color: #ccc;
+}
+
+#metadata-content {
+    padding: 8px;
+}
+
+.metadata-section-heading {
+    font-size: 12px;
+    font-weight: 600;
+    color: #999;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin: 12px 0 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #444;
+}
+
+.metadata-section-heading:first-child {
+    margin-top: 4px;
+}
+
+.metadata-entry {
+    display: flex;
+    flex-direction: column;
+    padding: 3px 0;
+}
+
+.metadata-key {
+    font-size: 11px;
+    color: #888;
+}
+
+.metadata-value {
+    font-size: 13px;
+    color: #ddd;
+    word-break: break-word;
+}
+
+/* Metadata toggle button */
+#metadata-toggle {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 100;
+    width: 28px;
+    height: 28px;
+    border: 1px solid #555;
+    border-radius: 4px;
+    background: rgba(34, 34, 34, 0.8);
+    color: #ccc;
+    font-size: 16px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    line-height: 1;
+}
+
+#metadata-toggle:hover {
+    background: rgba(60, 60, 60, 0.9);
+    color: #fff;
+}
+
 #status {
     position: fixed;
     bottom: 8px;
