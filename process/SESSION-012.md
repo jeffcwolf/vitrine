@@ -54,3 +54,17 @@ REFACTOR Pass 2 (ARC names) — extractServiceUrlV3/V2 clearly version-
          not getVersion. All pass misunderstanding test.
 REFACTOR Pass 3 (ARC expression) — JSDoc contracts, guard clauses,
          no restating comments. Clean.
+REFACTOR Post-review fixes:
+         - Renamed initialId → initialCanvasId (naming review finding)
+         - Removed JSON path descriptions from extractServiceUrlV3/V2/
+           extractThumbnailUrl JSDoc (docs review finding)
+         - Improved loadIiifManifest/parseIiifManifest JSDoc to describe
+           contracts not implementation (docs review finding)
+GATE  cargo test -p vitrine-types -p vitrine-server — PASS (152 tests)
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps — PASS
+GATE  livery/bin/refactor-check — PASS
+GATE  livery/bin/commit-check — PASS (21/28, pre-existing 7 issues)
+GATE  livery/bin/lint-rules — Check 4 fails (pre-existing, GTK deps)
+GATE  prism diff — no regressions, +6 tests, +146 LOC

@@ -1739,9 +1739,9 @@ setupPdfKeyboardNavigation();
 /**
  * Load images from a remote IIIF Presentation API manifest.
  *
- * Fetches the manifest, detects v2.1 vs v3.0, extracts canvases with
- * image service URLs, and feeds the result into the existing loadImageSet
- * pipeline. Emits ManifestLoaded before ImageSetLoaded.
+ * Emits ManifestLoaded with the manifest's label and canvas count,
+ * then populates the thumbnail strip via the image set pipeline.
+ * On failure, emits an Error event.
  *
  * @param {Object} command - {manifest_url: string, initial_canvas_id: string|null}
  */
@@ -1770,12 +1770,12 @@ function loadIiifManifest(command) {
                 manifest_url: manifestUrl
             });
 
-            // Determine initial_id from initial_canvas_id if provided.
-            var initialId = null;
+            // Match initial_canvas_id against parsed canvas IDs.
+            var initialCanvasId = null;
             if (command.initial_canvas_id) {
                 for (var i = 0; i < parsed.entries.length; i++) {
                     if (parsed.entries[i].id === command.initial_canvas_id) {
-                        initialId = command.initial_canvas_id;
+                        initialCanvasId = command.initial_canvas_id;
                         break;
                     }
                 }
@@ -1783,7 +1783,7 @@ function loadIiifManifest(command) {
 
             loadImageSet({
                 images: parsed.entries,
-                initial_id: initialId
+                initial_id: initialCanvasId
             });
         })
         .catch(function (err) {
@@ -1795,7 +1795,10 @@ function loadIiifManifest(command) {
 }
 
 /**
- * Parse a IIIF manifest (v2.1 or v3.0) into a label and ImageSetEntry array.
+ * Parse a IIIF manifest into a label and ImageSetEntry array.
+ *
+ * Returns null and emits an Error event if the manifest has an
+ * unrecognized @context, no canvases, or no canvases with image services.
  *
  * @param {Object} manifest - The parsed JSON manifest.
  * @param {string} manifestUrl - The URL for error messages.
@@ -1909,13 +1912,12 @@ function extractIiifLabel(label, version) {
 /**
  * Convert a IIIF canvas to an ImageSetEntry object.
  *
- * Extracts the image service URL and constructs an Iiif ImageSource.
  * Returns null if the canvas has no usable image service.
  *
  * @param {Object} canvas - A IIIF canvas object.
  * @param {number} index - 0-based index for fallback label.
  * @param {number} version - 2 or 3.
- * @returns {Object|null} An ImageSetEntry or null.
+ * @returns {Object|null} An ImageSetEntry, or null if no image service found.
  */
 function canvasToImageSetEntry(canvas, index, version) {
     var canvasId = canvas["@id"] || canvas.id || ("canvas-" + index);
@@ -1956,8 +1958,7 @@ function canvasToImageSetEntry(canvas, index, version) {
 /**
  * Extract image service URL from a v3.0 canvas.
  *
- * Path: canvas.items[0].items[0].body.service[0].id
- * Also handles body.service[0]["@id"] for mixed v2/v3 services.
+ * Returns null if the canvas structure is missing or has no service.
  *
  * @param {Object} canvas
  * @returns {string|null}
@@ -1983,8 +1984,7 @@ function extractServiceUrlV3(canvas) {
 /**
  * Extract image service URL from a v2.1 canvas.
  *
- * Path: canvas.images[0].resource.service["@id"]
- * Also handles service.id for mixed v2/v3 services.
+ * Returns null if the canvas structure is missing or has no service.
  *
  * @param {Object} canvas
  * @returns {string|null}
@@ -2008,14 +2008,11 @@ function extractServiceUrlV2(canvas) {
 }
 
 /**
- * Extract a thumbnail URL from a canvas.
- *
- * v3.0: canvas.thumbnail[0].id
- * v2.1: canvas.thumbnail["@id"] or canvas.thumbnail[0]["@id"]
+ * Extract a thumbnail URL from a canvas, if one is specified.
  *
  * @param {Object} canvas
- * @param {number} version
- * @returns {string|null}
+ * @param {number} version - 2 or 3.
+ * @returns {string|null} The thumbnail URL, or null if none specified.
  */
 function extractThumbnailUrl(canvas, version) {
     var thumb = canvas.thumbnail;
