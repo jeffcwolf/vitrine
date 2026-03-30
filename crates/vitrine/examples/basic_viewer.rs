@@ -107,15 +107,32 @@ impl App {
 
                         if matches!(event, vitrine::ViewerEvent::Ready) {
                             if let Some(viewer_id) = self.viewer_id {
-                                let filename = std::path::Path::new(&self.image_path)
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let source = ImageSource::LocalDirect {
-                                    file_path: PathBuf::from(filename),
-                                };
-                                let _ = mgr.send(viewer_id, ViewerCommand::LoadImage { source });
+                                let path = self.image_path.trim();
+                                if path.starts_with("http://") || path.starts_with("https://") {
+                                    // URL input — treat as IIIF manifest.
+                                    let _ = mgr.send(
+                                        viewer_id,
+                                        ViewerCommand::LoadIiifManifest {
+                                            manifest_url: path.to_string(),
+                                            initial_canvas_id: None,
+                                        },
+                                    );
+                                } else if !path.is_empty() {
+                                    // Local file path — extract filename for
+                                    // the /raw/ endpoint.
+                                    let filename = std::path::Path::new(path)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    if !filename.is_empty() {
+                                        let source = ImageSource::LocalDirect {
+                                            file_path: PathBuf::from(filename),
+                                        };
+                                        let _ = mgr
+                                            .send(viewer_id, ViewerCommand::LoadImage { source });
+                                    }
+                                }
                             }
                         }
                     }
@@ -175,10 +192,16 @@ impl App {
         // Create the manager on first use, pointing the server at the
         // parent directory of the image file.
         if self.manager.is_none() {
-            let image_dir = std::path::Path::new(&self.image_path)
-                .parent()
-                .unwrap_or(std::path::Path::new("."))
-                .to_path_buf();
+            let path = self.image_path.trim();
+            let image_dir = if path.starts_with("http://") || path.starts_with("https://") {
+                // URL input — no local directory needed; use cwd.
+                std::path::PathBuf::from(".")
+            } else {
+                std::path::Path::new(path)
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .to_path_buf()
+            };
 
             match ViewerManager::new(ServerConfig {
                 image_directory: image_dir,
