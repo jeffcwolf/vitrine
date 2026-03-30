@@ -2382,15 +2382,15 @@ function renderMetadataPanel() {
 function resizeViewerForPanels() {
     // The flex layout handles sizing automatically, but OSD needs a
     // resize notification to adjust its viewport.
-    if (window.vitrineViewer && window.vitrineViewer.viewport) {
-        // Delay to let the flex layout settle before telling OSD to resize.
-        setTimeout(function () {
+    // Delay to let the flex layout settle before telling OSD to resize.
+    setTimeout(function () {
+        if (window.vitrineViewer && window.vitrineViewer.viewport) {
             window.vitrineViewer.viewport.resize();
             window.vitrineViewer.viewport.goHome(true);
             resizeOverlayCanvas();
             redrawOverlays();
-        }, 50);
-    }
+        }
+    }, 50);
 }
 
 /**

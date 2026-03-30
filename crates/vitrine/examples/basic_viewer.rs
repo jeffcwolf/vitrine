@@ -108,12 +108,22 @@ impl App {
                         if matches!(event, vitrine::ViewerEvent::Ready) {
                             if let Some(viewer_id) = self.viewer_id {
                                 let path = self.image_path.trim();
+                                let manifest = self.manifest_url.trim();
                                 if path.starts_with("http://") || path.starts_with("https://") {
-                                    // URL input — treat as IIIF manifest.
+                                    // URL in image field — treat as IIIF manifest.
                                     let _ = mgr.send(
                                         viewer_id,
                                         ViewerCommand::LoadIiifManifest {
                                             manifest_url: path.to_string(),
+                                            initial_canvas_id: None,
+                                        },
+                                    );
+                                } else if !manifest.is_empty() {
+                                    // Manifest URL field populated — load it.
+                                    let _ = mgr.send(
+                                        viewer_id,
+                                        ViewerCommand::LoadIiifManifest {
+                                            manifest_url: manifest.to_string(),
                                             initial_canvas_id: None,
                                         },
                                     );
