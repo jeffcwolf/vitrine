@@ -27,3 +27,11 @@ DECISION populateImageIntrinsicMetadata called from OSD "open" handler — dimen
 DECISION populateManifestIntrinsicMetadata called after ManifestLoaded event — label and canvas count
 DECISION populatePdfIntrinsicMetadata called after PdfLoaded in both modes — page count and has_text
 GREEN viewer.html metadata panel div, toggle button, CSS styles, bridge.js command handlers + rendering + intrinsic metadata
+REFACTOR Pass 1 (Ousterhout): Design checklist on all new functions. No RF violations found. Metadata functions are deep — hide DOM rendering, resize coordination, intrinsic/app separation.
+REFACTOR Pass 2 (ARC names): 28 new names reviewed. All pass misunderstanding test. No banned words.
+REFACTOR Pass 3 (ARC expression): setTimeout delay comment explains why. Guard clauses in renderMetadataPanel and populateImageIntrinsicMetadata. No restating comments.
+GATE RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types — PASS
+GATE cargo test -p vitrine-types — PASS (95 tests)
+GATE cargo test -p vitrine-server — PASS (68 tests)
+GATE cargo fmt --check — PASS
+GATE cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
