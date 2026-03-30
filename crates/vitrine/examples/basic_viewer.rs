@@ -17,8 +17,8 @@ use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Element, Subscription, Task};
 
 use vitrine::{
-    ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ServerConfig, ViewerCommand,
-    ViewerConfig, ViewerId, ViewerManager,
+    ImageSetEntry, ImageSource, Overlay, OverlayGeometry, OverlayStyle, Region, ServerConfig,
+    ViewerCommand, ViewerConfig, ViewerId, ViewerManager,
 };
 
 fn main() -> iced::Result {
@@ -42,6 +42,7 @@ enum Message {
     AddTestOverlays,
     ClearOverlays,
     NavigateToCenter,
+    LoadImageSet,
     ImagePathChanged(String),
     Tick,
 }
@@ -69,6 +70,7 @@ impl App {
                 self.send_to_viewer(ViewerCommand::ClearOverlays { group: None });
                 self.event_log.push("Cleared all overlays".into());
             }
+            Message::LoadImageSet => self.load_image_set(),
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
                     region: Region {
@@ -115,6 +117,7 @@ impl App {
             button("Add Overlays").on_press(Message::AddTestOverlays),
             button("Clear").on_press(Message::ClearOverlays),
             button("Navigate").on_press(Message::NavigateToCenter),
+            button("Load Set").on_press(Message::LoadImageSet),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);
@@ -255,6 +258,58 @@ impl App {
         }));
 
         self.event_log.push("Added 3 test overlays".into());
+    }
+
+    fn load_image_set(&mut self) {
+        // Build a set of entries from files in the image directory.
+        // In a real app, this would come from a manifest or directory listing.
+        let image_dir = std::path::Path::new(&self.image_path)
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
+
+        let mut entries = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(image_dir) {
+            for (index, dir_entry) in read_dir.flatten().enumerate() {
+                let path = dir_entry.path();
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "tiff" | "tif") {
+                    let filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    entries.push(ImageSetEntry {
+                        id: format!("img-{index}"),
+                        source: ImageSource::LocalDirect {
+                            file_path: PathBuf::from(&filename),
+                        },
+                        label: Some(filename),
+                        thumbnail_url: None,
+                    });
+                }
+                if entries.len() >= 5 {
+                    break;
+                }
+            }
+        }
+
+        if entries.is_empty() {
+            self.event_log
+                .push("No image files found in directory".into());
+            return;
+        }
+
+        let count = entries.len();
+        self.send_to_viewer(ViewerCommand::LoadImageSet {
+            images: entries,
+            initial_id: None,
+        });
+        self.event_log
+            .push(format!("Sent LoadImageSet with {count} images"));
     }
 
     fn send_to_viewer(&self, command: ViewerCommand) {

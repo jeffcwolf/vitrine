@@ -18,6 +18,54 @@ html, body {
     height: 100vh;
 }
 
+/* Thumbnail sidebar for image sets */
+#thumb-sidebar {
+    width: 140px;
+    height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: #222;
+    border-right: 1px solid #444;
+    flex-shrink: 0;
+}
+
+.thumb-item {
+    padding: 6px;
+    cursor: pointer;
+    border-bottom: 1px solid #333;
+    text-align: center;
+}
+
+.thumb-item:hover {
+    background: #333;
+}
+
+.thumb-item.active {
+    background: #2a4a7a;
+    border-left: 3px solid #5b9bd5;
+}
+
+.thumb-item img {
+    max-width: 120px;
+    max-height: 100px;
+    display: block;
+    margin: 0 auto 4px;
+    border: 2px solid transparent;
+}
+
+.thumb-item.active img {
+    border-color: #5b9bd5;
+}
+
+.thumb-label {
+    font-family: sans-serif;
+    font-size: 11px;
+    color: #bbb;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 #status {
     position: fixed;
     bottom: 8px;

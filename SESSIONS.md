@@ -1280,3 +1280,113 @@ identifier tests; scale factors by exhaustive dimensional tests.
 - Auto-detection (PdfMode::Auto) — TODO in bridge.js, future session
 - PdfSwitchMode command — deferred
 - `serve_iiif_tile` cyclomatic complexity 12 — prism focus target for future session
+
+---
+
+## Session 13 — 2026-03-30
+
+**Scope:** Batch image viewer with thumbnail strip — add multi-image set
+loading with a navigable thumbnail sidebar, reusing the existing ImageSource
+enum so Session 12 (remote IIIF) slots in without API changes.
+
+**Entry state:** Sessions 1–9 complete. IIIF tile serving, all three image
+source types, overlay system, drawing mode, PDF interactive and rasterized
+modes all working. 131 tests passing (64 server + 67 types).
+
+**Exit state:** Batch image set loading with thumbnail strip fully implemented:
+- `ImageSetEntry` type with id, source, label, thumbnail_url
+- `LoadImageSet` and `SelectImage` command variants
+- `ImageSetLoaded` and `ImageSelected` event variants
+- `/thumb/{filename}?h=N` endpoint with JPEG resize
+- Thumbnail sidebar in viewer.html (140px, left side, scrollable)
+- Image set navigation via thumbnail click and arrow keys
+- Overlays clear on image switch
+- basic_viewer.rs demonstrates LoadImageSet with directory scanning
+- 146 tests passing (78 types + 68 server)
+
+### Design Decisions
+
+1. **ImageSource reuse:** The existing three-variant enum covers every source
+   Session 12 will need. A IIIF manifest is a collection of canvases, each
+   with an info.json URL — that maps directly to ImageSource::Iiif. No new
+   ImageSource variants needed.
+
+2. **Arrow key behavior: stop at boundaries (no wrapping).** Scholars
+   navigating document sets expect predictable linear navigation. Wrapping
+   could cause confusion when examining a sequence of manuscript pages.
+
+3. **Thumbnail height default: 120px.** Balances visual clarity against
+   sidebar width. The `?h=N` parameter allows per-request customization.
+
+4. **JPEG quality 80 for thumbnails.** Thumbnails are small (≤120px tall),
+   so quality 80 provides good visual fidelity at minimal file size.
+
+5. **Image set state cleared on direct LoadImage.** When handleCommand
+   receives LoadImage (not from a set), `_imageSet` is set to null and the
+   sidebar is hidden. This prevents stale sidebar state from a previous set.
+
+6. **Arrow keys only fire in _currentMode === "image".** Prevents conflict
+   with the existing setupPdfKeyboardNavigation which also uses arrow keys
+   for PDF page navigation.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — ImageSetEntry struct, LoadImageSet
+  and SelectImage command variants, ImageSetLoaded and ImageSelected event
+  variants, PartialEq on ImageSource, 11 unit tests + 1 proptest
+- `crates/vitrine-server/src/lib.rs` — serve_thumbnail handler, ThumbQuery,
+  GET /thumb/{filename} route, DEFAULT_THUMB_HEIGHT, THUMB_JPEG_QUALITY,
+  4 integration tests
+- `assets/bridge.js` — _imageSet/_imageSetActiveIndex state, loadImageSet,
+  selectImageById, selectImageByIndex, createThumbItem, thumbnailUrlForEntry,
+  updateActiveThumb, loadImageSetEntry, setupImageSetKeyboardNavigation,
+  handleCommand cases for LoadImageSet and SelectImage
+- `assets/viewer.html` — thumb-sidebar div, flex layout wrapper
+- `assets/viewer.css` — thumbnail sidebar styles (thumb-item, active, thumb-label)
+- `crates/vitrine/src/lib.rs` — re-export ImageSetEntry
+- `crates/vitrine/examples/basic_viewer.rs` — LoadImageSet message, load_image_set
+  method, "Load Set" button
+- `REFACTOR-EVIDENCE.md` — Session 13 three-pass evidence
+- `process/SESSION-013.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily type definitions, HTTP
+handler plumbing, and JavaScript wiring. Types tested by round-trip tests;
+handler tested by integration tests; JS not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (new types), `crates/vitrine-server/src/lib.rs` (new handler),
+  `assets/bridge.js` (new image set functions)
+- All 13 Red Flags checked. Pre-existing repetition noted (path-traversal
+  guard pattern repeated across handlers). Deferred to future session.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: ImageSetEntry, LoadImageSet, SelectImage, ImageSetLoaded,
+  ImageSelected, thumbnail_url, initial_id, serve_thumbnail, ThumbQuery,
+  DEFAULT_THUMB_HEIGHT, THUMB_JPEG_QUALITY, _imageSet, _imageSetActiveIndex,
+  loadImageSet, selectImageById, selectImageByIndex, createThumbItem,
+  thumbnailUrlForEntry, updateActiveThumb, loadImageSetEntry,
+  setupImageSetKeyboardNavigation
+- All 21 names pass misunderstanding test. No banned words.
+- `ThumbQuery` justified as axum Query extractor requirement.
+- `_imageSet` follows existing JS convention (`_pdfDoc`, `_pdfFilename`).
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open window, click "Load Set", see thumbnail sidebar, click thumbnails,
+  use arrow keys, see ImageSetLoaded/ImageSelected events in log
+- Prism baseline delta — user to run locally
+- Path-traversal guard extraction — `resolve_image_path()` helper to eliminate
+  4 copies of traversal check + path join (future session)
+- `serve_iiif_tile` cyclomatic complexity 12 — prism focus target (from Session 9)
