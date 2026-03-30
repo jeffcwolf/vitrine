@@ -200,7 +200,10 @@ impl App {
             return;
         };
 
-        match mgr.open(ViewerConfig::default()) {
+        match mgr.open(ViewerConfig {
+            dev_tools: true,
+            ..ViewerConfig::default()
+        }) {
             Ok(id) => {
                 self.viewer_id = Some(id);
                 self.event_log.push(format!("Opened viewer {id:?}"));
