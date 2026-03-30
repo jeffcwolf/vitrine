@@ -1,0 +1,22 @@
+READ livery/CLAUDE-base.md
+READ CLAUDE.md
+READ ARCHITECTURE.md
+READ SPEC.md
+READ SESSIONS.md (Sessions 12 and 13)
+READ crates/vitrine-types/src/lib.rs — ViewerCommand, ViewerEvent
+READ assets/bridge.js — handleCommand, loadImage, loadImageSet, loadIiifManifest
+READ assets/viewer.html — current layout
+READ assets/viewer.css — thumbnail sidebar styles
+READ crates/vitrine/examples/basic_viewer.rs
+READ crates/vitrine/src/lib.rs — re-exports
+DECISION MetadataSection and MetadataEntry as separate structs (not nested) — mirrors existing pattern of ImageSetEntry
+DECISION Intrinsic metadata in "Viewer" section — auto-populated by bridge.js, not overwritten by SetMetadata
+RED metadata_section_round_trip — expected: compile error (type does not exist)
+RED metadata_entry_round_trip — expected: compile error (type does not exist)
+RED set_metadata_command_round_trip — expected: compile error (variant does not exist)
+RED set_metadata_visible_command_round_trip — expected: compile error (variant does not exist)
+RED metadata_panel_toggled_event_round_trip — expected: compile error (variant does not exist)
+GREEN implementing MetadataSection, MetadataEntry, SetMetadata, SetMetadataVisible, MetadataPanelToggled — 95 tests pass
+REFACTOR Pass 1 (Ousterhout): MetadataSection/MetadataEntry are data types, no deep module needed. Checked for RF1 (shallow) — justified as vocabulary types per ADR-001.
+REFACTOR Pass 2 (ARC names): MetadataSection.heading, MetadataEntry.key/value — all pass misunderstanding test. No banned words.
+REFACTOR Pass 3 (ARC expression): No comments needed on data-only types beyond doc comments. No control flow to simplify.
