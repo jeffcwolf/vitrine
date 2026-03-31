@@ -1,6 +1,6 @@
 name: vitrine
 description: "A Rust library crate that gives Iced desktop applications a full-featured viewer window for high-resolution images and PDFs, with IIIF tile loading, deep zoom, annotation overlays, and user-drawn selections."
-status: in-development
+status: active
 category: library
 language: rust
 forge: github
@@ -14,7 +14,7 @@ website:
   publish: true
   slug: vitrine
   order: 99
-  category: "Open-Source Tools"
+  category: "CLI Tools"
   audience: "Rust developers building Iced desktop applications that need image and PDF viewing with IIIF support"
   platform: [macOS, Windows, Linux]
   license: MIT
