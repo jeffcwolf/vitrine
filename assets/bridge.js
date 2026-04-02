@@ -1032,6 +1032,7 @@ function setupInteractionHandlers() {
             if (hit) {
                 _selectedOverlayId = hit.id;
                 redrawOverlays();
+                rebuildRegionList();
                 sendEvent({
                     type: "OverlayClicked",
                     id: hit.id,
@@ -1044,6 +1045,7 @@ function setupInteractionHandlers() {
             if (_selectedOverlayId) {
                 _selectedOverlayId = null;
                 redrawOverlays();
+                rebuildRegionList();
             }
         },
         pressHandler: function (event) {
@@ -1183,6 +1185,7 @@ function setupInteractionHandlers() {
                 }
                 setViewerCursor(cursorForPosition(pos.x, pos.y) || "default");
                 redrawOverlays();
+                rebuildRegionList();
                 return;
             }
 
@@ -1200,6 +1203,7 @@ function setupInteractionHandlers() {
                 }
                 setViewerCursor(cursorForPosition(pos.x, pos.y) || "default");
                 redrawOverlays();
+                rebuildRegionList();
                 return;
             }
 
@@ -1422,6 +1426,10 @@ function handleCommand(commandJson) {
                 );
                 break;
 
+            case "ExtractionComplete":
+                handleExtractionComplete(commandJson.success, commandJson.message || "");
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -1535,6 +1543,7 @@ function loadImage(command) {
 function addOverlay(overlay) {
     window._overlays.push(overlay);
     redrawOverlays();
+    rebuildRegionList();
 }
 
 /**
@@ -1544,10 +1553,19 @@ function addOverlay(overlay) {
 function addOverlays(command) {
     var overlays = command.overlays;
     if (!overlays) return;
+    var hasAutoSegment = false;
     for (var i = 0; i < overlays.length; i++) {
         window._overlays.push(overlays[i]);
+        if (overlays[i].group === "auto-segment") {
+            hasAutoSegment = true;
+        }
     }
     redrawOverlays();
+    rebuildRegionList();
+    // Reset loading state when auto-segment results arrive.
+    if (hasAutoSegment) {
+        resetAutoSegmentButton();
+    }
 }
 
 /**
@@ -1559,6 +1577,7 @@ function removeOverlay(id) {
         return o.id !== id;
     });
     redrawOverlays();
+    rebuildRegionList();
 }
 
 /**
@@ -1574,6 +1593,7 @@ function clearOverlays(group) {
         window._overlays = [];
     }
     redrawOverlays();
+    rebuildRegionList();
 }
 
 /**
@@ -1752,6 +1772,7 @@ function finishDrawing(endPos) {
     _drawStart = null;
     _drawCurrent = null;
     redrawOverlays();
+    rebuildRegionList();
 
     sendEvent({
         type: "OverlayCreated",
@@ -1781,6 +1802,7 @@ function deleteOverlayById(id) {
 
     window._overlays.splice(index, 1);
     redrawOverlays();
+    rebuildRegionList();
     sendEvent({ type: "OverlayDeleted", id: id });
     return true;
 }
@@ -3432,6 +3454,275 @@ function exitCropMode() {
 }
 
 // ---------------------------------------------------------------------------
+// Segmentation region list and action buttons
+// ---------------------------------------------------------------------------
+
+/** @type {boolean} Whether an auto-segment request is pending (loading indicator). */
+var _autoSegmentPending = false;
+
+/** @type {boolean} Whether an extract-features request is pending (loading indicator). */
+var _extractPending = false;
+
+/**
+ * Test whether an overlay belongs to the segmentation workflow.
+ * Only Rect overlays in groups "segmentation" or "auto-segment" are listed.
+ * @param {Object} overlay
+ * @returns {boolean}
+ */
+function isSegmentationOverlay(overlay) {
+    if (!overlay || !overlay.geometry || overlay.geometry.type !== "Rect") return false;
+    var group = overlay.group;
+    return group === "segmentation" || group === "auto-segment";
+}
+
+/**
+ * Get all segmentation overlays from the overlay array.
+ * @returns {Array<Object>}
+ */
+function getSegmentationOverlays() {
+    var result = [];
+    for (var i = 0; i < window._overlays.length; i++) {
+        if (isSegmentationOverlay(window._overlays[i])) {
+            result.push(window._overlays[i]);
+        }
+    }
+    return result;
+}
+
+/**
+ * Rebuild the region list in the controls panel from current overlays.
+ * Called whenever overlays are added, removed, or resized.
+ */
+function rebuildRegionList() {
+    var listEl = document.getElementById("region-list");
+    if (!listEl) return;
+
+    listEl.innerHTML = "";
+    var regions = getSegmentationOverlays();
+
+    for (var i = 0; i < regions.length; i++) {
+        var overlay = regions[i];
+        var item = createRegionListItem(overlay, i + 1);
+        listEl.appendChild(item);
+    }
+
+    updateRegionCountBadge(regions.length);
+}
+
+/**
+ * Create a DOM element for a single region list item.
+ * @param {Object} overlay - The overlay object.
+ * @param {number} index - 1-based display index.
+ * @returns {HTMLElement}
+ */
+function createRegionListItem(overlay, index) {
+    var item = document.createElement("div");
+    item.className = "region-item";
+    item.dataset.overlayId = overlay.id;
+    if (overlay.id === _selectedOverlayId) {
+        item.className += " selected";
+    }
+
+    var origin = (overlay.group === "auto-segment") ? "auto" : "drawn";
+    var label = overlay.label || ("Region " + index);
+    var region = overlay.geometry.region;
+    var dimensionStr = Math.round(region.w * 1000) / 1000 + " \u00d7 " +
+                       Math.round(region.h * 1000) / 1000;
+
+    var infoDiv = document.createElement("div");
+    infoDiv.className = "region-item-info";
+
+    var labelSpan = document.createElement("span");
+    labelSpan.className = "region-item-label";
+    labelSpan.textContent = label;
+    infoDiv.appendChild(labelSpan);
+
+    var detailSpan = document.createElement("span");
+    detailSpan.className = "region-item-detail";
+    detailSpan.textContent = origin + " \u00b7 " + dimensionStr;
+    infoDiv.appendChild(detailSpan);
+
+    item.appendChild(infoDiv);
+
+    var deleteBtn = document.createElement("button");
+    deleteBtn.className = "region-item-delete";
+    deleteBtn.title = "Delete region";
+    deleteBtn.textContent = "\u00d7";
+    deleteBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        deleteOverlayById(overlay.id);
+        rebuildRegionList();
+    });
+    item.appendChild(deleteBtn);
+
+    item.addEventListener("click", function () {
+        selectAndNavigateToOverlay(overlay.id);
+    });
+
+    return item;
+}
+
+/**
+ * Update the region count badge in the controls panel header.
+ * @param {number} count
+ */
+function updateRegionCountBadge(count) {
+    var badge = document.getElementById("region-count-badge");
+    if (badge) {
+        badge.textContent = count > 0 ? "(" + count + ")" : "";
+    }
+}
+
+/**
+ * Select an overlay and navigate the viewer to show it.
+ * Used when clicking a region list item or programmatically.
+ * @param {string} overlayId
+ */
+function selectAndNavigateToOverlay(overlayId) {
+    var overlay = findOverlayById(overlayId);
+    if (!overlay || !overlay.geometry || overlay.geometry.type !== "Rect") return;
+
+    _selectedOverlayId = overlayId;
+    redrawOverlays();
+    rebuildRegionList();
+
+    // Navigate viewer to the overlay with 20% padding.
+    var region = overlay.geometry.region;
+    var padX = region.w * 0.2;
+    var padY = region.h * 0.2;
+    var paddedRegion = {
+        x: Math.max(0, region.x - padX),
+        y: Math.max(0, region.y - padY),
+        w: Math.min(1.0 - Math.max(0, region.x - padX), region.w + 2 * padX),
+        h: Math.min(1.0 - Math.max(0, region.y - padY), region.h + 2 * padY)
+    };
+
+    var viewer = window.vitrineViewer;
+    if (viewer && viewer.viewport) {
+        var vpTopLeft = normalizedToViewport(paddedRegion.x, paddedRegion.y);
+        var vpBottomRight = normalizedToViewport(
+            paddedRegion.x + paddedRegion.w,
+            paddedRegion.y + paddedRegion.h
+        );
+        var vpRect = new OpenSeadragon.Rect(
+            vpTopLeft.x,
+            vpTopLeft.y,
+            vpBottomRight.x - vpTopLeft.x,
+            vpBottomRight.y - vpTopLeft.y
+        );
+        viewer.viewport.fitBounds(vpRect);
+    }
+
+    // Brief highlight flash on the selected region.
+    highlightRegion({
+        region: region,
+        color: "rgba(91, 155, 213, 0.4)",
+        duration_ms: 400
+    });
+}
+
+/**
+ * Clear all segmentation overlays and send AllRegionsCleared event.
+ */
+function clearAllSegmentationRegions() {
+    var toRemove = [];
+    for (var i = window._overlays.length - 1; i >= 0; i--) {
+        if (isSegmentationOverlay(window._overlays[i])) {
+            toRemove.push(window._overlays[i].id);
+            window._overlays.splice(i, 1);
+        }
+    }
+
+    if (_selectedOverlayId && toRemove.indexOf(_selectedOverlayId) >= 0) {
+        _selectedOverlayId = null;
+    }
+
+    redrawOverlays();
+    rebuildRegionList();
+
+    if (toRemove.length > 0) {
+        sendEvent({ type: "AllRegionsCleared" });
+    }
+}
+
+/**
+ * Set up event listeners for segmentation buttons.
+ * Called once during bootstrap.
+ */
+function setupSegmentationControls() {
+    var autoSegBtn = document.getElementById("auto-segment-btn");
+    if (autoSegBtn) {
+        autoSegBtn.addEventListener("click", function () {
+            if (_autoSegmentPending) return;
+            _autoSegmentPending = true;
+            autoSegBtn.textContent = "Segmenting\u2026";
+            autoSegBtn.disabled = true;
+            sendEvent({ type: "AutoSegmentRequested" });
+        });
+    }
+
+    var extractBtn = document.getElementById("extract-btn");
+    if (extractBtn) {
+        extractBtn.addEventListener("click", function () {
+            if (_extractPending) return;
+            _extractPending = true;
+            extractBtn.textContent = "Extracting\u2026";
+            extractBtn.disabled = true;
+            var resultEl = document.getElementById("extract-result");
+            if (resultEl) resultEl.style.display = "none";
+            sendEvent({ type: "ExtractFeaturesRequested" });
+        });
+    }
+
+    var clearBtn = document.getElementById("clear-regions-btn");
+    if (clearBtn) {
+        clearBtn.addEventListener("click", function () {
+            clearAllSegmentationRegions();
+        });
+    }
+}
+
+/**
+ * Handle the ExtractionComplete command from the host app.
+ * Clears the loading state and shows a result message.
+ * @param {boolean} success
+ * @param {string} message
+ */
+function handleExtractionComplete(success, message) {
+    _extractPending = false;
+    var extractBtn = document.getElementById("extract-btn");
+    if (extractBtn) {
+        extractBtn.textContent = "Extract Features";
+        extractBtn.disabled = false;
+    }
+
+    var resultEl = document.getElementById("extract-result");
+    if (resultEl) {
+        resultEl.textContent = message;
+        resultEl.className = "extract-result " + (success ? "success" : "error");
+        resultEl.style.display = "";
+
+        // Auto-hide after 5 seconds.
+        setTimeout(function () {
+            resultEl.style.display = "none";
+        }, 5000);
+    }
+}
+
+/**
+ * Reset the auto-segment button loading state.
+ * Called when AddOverlays arrives with auto-segment group.
+ */
+function resetAutoSegmentButton() {
+    _autoSegmentPending = false;
+    var btn = document.getElementById("auto-segment-btn");
+    if (btn) {
+        btn.textContent = "Auto-segment";
+        btn.disabled = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
 
@@ -3440,6 +3731,9 @@ window.handleCommand = handleCommand;
 
 // Set up the controls panel event listeners.
 setupControlsPanel();
+
+// Set up segmentation controls.
+setupSegmentationControls();
 
 // Send Ready event on page load.
 if (document.readyState === "complete" || document.readyState === "interactive") {
