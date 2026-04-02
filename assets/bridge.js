@@ -982,7 +982,7 @@ function cursorForPosition(cx, cy) {
         }
     }
 
-    if (_drawingMode) return "crosshair";
+    if (_drawingMode || _cropMode) return "crosshair";
     return "default";
 }
 
@@ -992,7 +992,7 @@ function cursorForPosition(cx, cy) {
  * Priority on mousedown:
  * 1. Handle hit on selected overlay → start resize
  * 2. Inside selected overlay body → start move
- * 3. Shift pressed → region selection
+ * 3. Shift pressed or crop mode → region selection
  * 4. Drawing mode active → start drawing
  * 5. Click on any overlay → select it
  * 6. Click on empty space → deselect
@@ -1090,9 +1090,12 @@ function setupInteractionHandlers() {
                 }
             }
 
-            // Priority 3: Shift+drag → region selection.
+            // Priority 3: Shift+drag or crop mode → region selection.
+            // Crop mode bypasses the Shift requirement: the crosshair
+            // cursor already signals "drag to select", so requiring
+            // Shift on top of that is confusing.
             var isShift = event.originalEvent && event.originalEvent.shiftKey;
-            if (isShift) {
+            if (isShift || _cropMode) {
                 _regionSelecting = true;
                 _regionStart = { x: pos.x, y: pos.y };
                 _regionCurrent = { x: pos.x, y: pos.y };
@@ -3398,6 +3401,10 @@ function startCropMode() {
     var confirm = document.getElementById("crop-confirm");
     if (instructions) instructions.style.display = "";
     if (confirm) confirm.style.display = "none";
+    // Disable OSD pan/zoom so normal drag creates the crop selection.
+    if (window.vitrineViewer) {
+        window.vitrineViewer.setMouseNavEnabled(false);
+    }
 }
 
 /**
@@ -3451,6 +3458,10 @@ function exitCropMode() {
     var confirm = document.getElementById("crop-confirm");
     if (instructions) instructions.style.display = "none";
     if (confirm) confirm.style.display = "none";
+    // Re-enable OSD pan/zoom unless drawing mode is still active.
+    if (window.vitrineViewer && !_drawingMode) {
+        window.vitrineViewer.setMouseNavEnabled(true);
+    }
 }
 
 // ---------------------------------------------------------------------------
