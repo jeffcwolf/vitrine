@@ -1,92 +1,75 @@
-# REFACTOR-EVIDENCE.md — Session 20
+# REFACTOR-EVIDENCE.md — Session 21
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (4 new IPC variants),
-`assets/bridge.js` (region list, segmentation buttons, navigation),
-`assets/viewer.html` (new DOM structure), `assets/viewer.css` (new styles),
-`crates/vitrine/examples/basic_viewer.rs` (event handling).
+**Examined:** `crates/vitrine-server/src/lib.rs` (new `register_file`,
+`serve_registered_file` handlers, `RegisterFileRequest`, `RegisterFileResponse`,
+`file_registry` field on `AppState`), `crates/vitrine-server/src/iiif.rs`
+(`compute_identifier` visibility change), `assets/bridge.js` (new
+`isAbsolutePath`, `registerFileForServing`, updated `LocalDirect` case).
 
 **Design Process Checklist (Part III):**
 
 - **What complexity does each new function hide?**
-  - `rebuildRegionList`: DOM construction from overlay state, filtering by
-    group, selected-state tracking, delete button wiring. Callers just call
-    it after any overlay mutation.
-  - `selectAndNavigateToOverlay`: combines selection, viewport navigation
-    (with 20% padding calculation and coordinate conversion), and highlight
-    flash. Callers provide only an overlay id.
-  - `clearAllSegmentationRegions`: backward iteration over array for safe
-    splice, selection cleanup, event dispatch. Callers click one button.
-  - `handleExtractionComplete`: loading state reset, result message display
-    with auto-hide timer. Called from one place in the command handler.
+  - `register_file`: path canonicalization, SHA-256 token computation,
+    idempotent registry insertion, error mapping to HTTP status codes.
+    Callers POST a path and get a token.
+  - `serve_registered_file`: token lookup, async file read, MIME detection,
+    error handling for missing files. Callers GET with a token.
+  - `registerFileForServing` (JS): fetch POST, error handling, JSON
+    parsing. Callers get a Promise<token>.
+  - `isAbsolutePath` (JS): cross-platform (Unix/Windows) path detection.
+    Callers get a boolean.
 
-- **Is each module deeper after this change?** `bridge.js` gained the
-  segmentation workflow (region list, 3 action buttons, extraction result
-  display, auto-segment loading state) behind the existing IPC protocol.
-  The `vitrine-types` additions are vocabulary entries on existing deep
-  enums — shallow by design, justified by ADR-001.
+- **Can any module be deepened?** No. The file registry is a thin
+  HashMap — appropriate for a lookup table. Adding more logic would
+  be unjustified complexity.
 
-- **Any Red Flags?** Checked all 13. No violations:
-  - RF1 (Shallow Module): No new modules. Functions add genuine behavior.
-  - RF2 (Information Leakage): Group names "segmentation" and "auto-segment"
-    are shared between host and viewer — this is the IPC contract, not leakage.
-  - RF5 (Vague Name): No `Manager`, `Handler`, `Data` names.
-  - RF7 (Hard to Describe): `selectAndNavigateToOverlay` contains "and" but
-    this is deliberate coordination — splitting would require callers to
-    perform a 3-step sequence. This is the Ousterhout principle: encapsulate
-    the sequence.
-  - RF8 (Pass-through): No pass-through methods.
+- **Does any function do more than one thing?** No. Each handler
+  follows the single-responsibility pattern established by `serve_raw_file`
+  and `iiif_register`.
+
+- **Red Flags checked:** RF1 (Shallow Module) — file_registry is a
+  HashMap, not a module; no wrapper struct created. RF5 (Hard to Name) —
+  all names describe single actions. RF7 (Hard to Describe) — no "and"
+  in any function description. RF9 (Conjoined Methods) — no call sequences.
+  RF13 (Overexposure) — `compute_identifier` promoted to `pub(crate)`,
+  not `pub`; AppState remains private.
+
+**Changes:** None needed. Code follows existing patterns.
 
 ## Pass 2 — ARC names (surface)
 
-**Examined:** All 20 new names across Rust and JavaScript.
+**Names reviewed:**
+- `RegisterFileRequest` / `RegisterFileResponse`: parallel to existing
+  `RegisterRequest` / `RegisterResponse` for IIIF. Clear, specific.
+- `register_file`: verb + object, matches `iiif_register`.
+- `serve_registered_file`: matches `serve_raw_file` pattern.
+- `file_registry`: distinguishes from `tile_registry`. Clear ownership.
+- `isAbsolutePath`: boolean function with `is` prefix. Unambiguous.
+- `registerFileForServing`: distinguishes from `registerTileSource`.
+  "ForServing" clarifies purpose.
+- `token` (vs `identifier`): distinct from IIIF `identifier` to prevent
+  confusion between the two registry systems.
 
-**Misunderstanding test applied:**
+**Misunderstanding test:** Could `token` be confused with an auth token?
+In context (URL path `/file/{token}`), no — it's clearly a resource
+locator. The doc comment and response field name reinforce this.
 
-| Name | Could it be misunderstood? | Verdict |
-|---|---|---|
-| `AutoSegmentRequested` | No — clear that the user requested auto-segmentation | Pass |
-| `ExtractFeaturesRequested` | No — clear that the user requested extraction | Pass |
-| `AllRegionsCleared` | Could mean "all overlays" — but doc comment specifies segmentation groups only | Pass (doc clarifies) |
-| `ExtractionComplete` | No — clear completion notification | Pass |
-| `isSegmentationOverlay` | No — predicate, group-based filter | Pass |
-| `getSegmentationOverlays` | "get" is acceptable for a filter/collect | Pass |
-| `rebuildRegionList` | "rebuild" clearly means full reconstruction | Pass |
-| `createRegionListItem` | Concrete — creates one DOM element | Pass |
-| `updateRegionCountBadge` | Concrete — updates the count text | Pass |
-| `selectAndNavigateToOverlay` | "and" is intentional coordination | Pass |
-| `clearAllSegmentationRegions` | Scope is clear from "segmentation" qualifier | Pass |
-| `setupSegmentationControls` | Follows `setupControlsPanel` pattern | Pass |
-| `handleExtractionComplete` | Follows command-handler naming pattern | Pass |
-| `resetAutoSegmentButton` | Concrete — resets one button | Pass |
-| `_autoSegmentPending` | Boolean reads as assertion | Pass |
-| `_extractPending` | Boolean reads as assertion | Pass |
-| `simulate_auto_segment` | Example-only, clear simulation intent | Pass |
-| `simulate_extract_features` | Example-only, clear simulation intent | Pass |
-| `region-list`, `region-item` | CSS class names — concrete | Pass |
-| `region-count-badge` | Concrete — describes what it shows | Pass |
-
-**Banned words check:** No uses of `data`, `info`, `process`, `handle` (except
-in established command-handler pattern), `check`, `manager`, `utils`, `helper`.
+**Changes:** None needed.
 
 ## Pass 3 — ARC expression (surface)
 
-**Examined:** All new code in bridge.js, lib.rs, basic_viewer.rs.
+**Comments reviewed:**
+- `register_file` doc comment: explains security model, idempotency,
+  and hashing strategy. Decision-level, not restating.
+- `AppState::file_registry` doc comment: explains security rationale
+  (localhost-only, session-scoped). Decision-level.
+- `// SAFETY:` comments on lock expects: explain why panic is acceptable.
+  Consistent with existing pattern.
 
-- **Comments that restate code:** None found. All JSDoc comments describe
-  purpose, not mechanics.
-- **Decision comments:** Present where needed:
-  - "Reset loading state when auto-segment results arrive" in `addOverlays`
-  - "Auto-hide after 5 seconds" in `handleExtractionComplete`
-  - "Brief highlight flash on the selected region" in `selectAndNavigateToOverlay`
-- **Guard clauses:** Used throughout:
-  - `if (!overlay || !overlay.geometry || overlay.geometry.type !== "Rect") return false;`
-  - `if (!listEl) return;`
-  - `let Some(mgr) = &self.manager else { return };`
-- **Nesting depth:** Maximum 2 levels in any new function.
-- **One function, one thing:** Every new function performs a single
-  cohesive operation. `selectAndNavigateToOverlay` performs coordinated
-  selection+navigation+highlight, which is one user-visible action.
-- **Explaining variables:** `paddedRegion` in `selectAndNavigateToOverlay`
-  makes the 20% padding calculation readable.
+**Guard clauses:** `register_file` uses early returns for empty path
+and canonicalization errors. `serve_registered_file` uses early return
+for unknown token. Happy path at lowest indentation.
+
+**Changes:** None needed.
