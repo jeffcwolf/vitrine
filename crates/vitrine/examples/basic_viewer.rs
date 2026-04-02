@@ -235,6 +235,8 @@ impl App {
 
         match mgr.open(ViewerConfig {
             dev_tools: true,
+            x: Some(100),
+            y: Some(100),
             ..ViewerConfig::default()
         }) {
             Ok(id) => {

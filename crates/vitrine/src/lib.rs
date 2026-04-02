@@ -111,8 +111,13 @@ impl ViewerManager {
         let id = ViewerId(self.next_id);
         self.next_id += 1;
 
-        let native_window =
-            vitrine_window::create_native_window(&config.title, config.width, config.height)?;
+        let native_window = vitrine_window::create_native_window(
+            &config.title,
+            config.width,
+            config.height,
+            config.x,
+            config.y,
+        )?;
 
         let (viewer_window, handle) =
             vitrine_window::ViewerWindow::new(&native_window, &config, self.server_port)?;
