@@ -364,6 +364,28 @@ pub enum ViewerCommand {
         /// Whether the metadata panel should be visible.
         visible: bool,
     },
+    /// Show or hide the controls panel.
+    ///
+    /// The controls panel is a collapsible left sidebar with preprocessing
+    /// sliders (contrast, brightness, rotation), display mode toggle, and
+    /// crop tools. Hidden by default.
+    SetControlsVisible {
+        /// Whether the controls panel should be visible.
+        visible: bool,
+    },
+    /// Set the preprocessing slider values programmatically.
+    ///
+    /// Use this to restore saved preprocessing values when loading an image
+    /// that was previously adjusted. Also applies the corresponding CSS
+    /// filters to the viewer if any value differs from the default.
+    SetPreprocessingValues {
+        /// Contrast multiplier (0.5–2.0, default 1.0).
+        contrast: f64,
+        /// Brightness offset (-50.0–50.0, default 0.0).
+        brightness: f64,
+        /// Rotation in degrees (-10.0–10.0, default 0.0).
+        rotation: f64,
+    },
     /// Apply a visual theme to the viewer.
     SetTheme {
         /// Theme name or configuration string.
@@ -471,6 +493,50 @@ pub enum ViewerEvent {
     },
     /// The metadata panel visibility changed (scholar toggled it).
     MetadataPanelToggled {
+        /// Whether the panel is now visible.
+        visible: bool,
+    },
+    /// The user adjusted preprocessing sliders and clicked Apply.
+    ///
+    /// The host app should perform the actual image processing using these
+    /// values and respond with a `LoadImage` command containing the result.
+    PreprocessingApplied {
+        /// Contrast multiplier (0.5–2.0, default 1.0).
+        contrast: f64,
+        /// Brightness offset (-50.0–50.0, default 0.0).
+        brightness: f64,
+        /// Rotation in degrees (-10.0–10.0, default 0.0).
+        rotation: f64,
+    },
+    /// The user clicked Reset, returning all sliders to defaults.
+    ///
+    /// The host app can revert to the original unprocessed image.
+    PreprocessingReset,
+    /// The user confirmed a crop selection.
+    ///
+    /// The region was selected via Shift+drag and confirmed in the controls
+    /// panel. The host app should crop the image to this region and respond
+    /// with a `LoadImage` command containing the cropped result.
+    CropRequested {
+        /// The crop region in normalized coordinates.
+        region: Region,
+    },
+    /// The user clicked Revert to Original.
+    ///
+    /// The host app should load the original unmodified image.
+    RevertRequested,
+    /// The user changed the display mode toggle.
+    ///
+    /// Modes: `"original"` (no CSS filters), `"processed"` (CSS filters
+    /// applied from sliders), `"binarized"` (host app provides binarized
+    /// image). The host app should respond to `"binarized"` with a
+    /// `LoadImage` command pointing to the binarized file.
+    DisplayModeChanged {
+        /// The selected display mode: `"original"`, `"processed"`, or `"binarized"`.
+        mode: String,
+    },
+    /// The controls panel was toggled open or closed by the user.
+    ControlsPanelToggled {
         /// Whether the panel is now visible.
         visible: bool,
     },
@@ -2098,6 +2164,247 @@ mod tests {
             }
             other => panic!("expected ManifestLoaded, got {other:?}"),
         }
+    }
+
+    // --- PreprocessingApplied ---
+
+    #[test]
+    fn event_preprocessing_applied_round_trip() {
+        let event = ViewerEvent::PreprocessingApplied {
+            contrast: 1.3,
+            brightness: 10.0,
+            rotation: 0.5,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::PreprocessingApplied {
+                contrast,
+                brightness,
+                rotation,
+            } => {
+                assert!(
+                    (contrast - 1.3).abs() < f64::EPSILON,
+                    "contrast should round-trip"
+                );
+                assert!(
+                    (brightness - 10.0).abs() < f64::EPSILON,
+                    "brightness should round-trip"
+                );
+                assert!(
+                    (rotation - 0.5).abs() < f64::EPSILON,
+                    "rotation should round-trip"
+                );
+            }
+            other => panic!("expected PreprocessingApplied, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_preprocessing_applied_has_type_tag() {
+        let event = ViewerEvent::PreprocessingApplied {
+            contrast: 1.0,
+            brightness: 0.0,
+            rotation: 0.0,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "PreprocessingApplied",
+            "PreprocessingApplied must have type tag"
+        );
+    }
+
+    // --- PreprocessingReset ---
+
+    #[test]
+    fn event_preprocessing_reset_round_trip() {
+        let event = ViewerEvent::PreprocessingReset;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(back, ViewerEvent::PreprocessingReset),
+            "expected PreprocessingReset"
+        );
+    }
+
+    #[test]
+    fn event_preprocessing_reset_has_type_tag() {
+        let event = ViewerEvent::PreprocessingReset;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "PreprocessingReset");
+    }
+
+    // --- CropRequested ---
+
+    #[test]
+    fn event_crop_requested_round_trip() {
+        let event = ViewerEvent::CropRequested {
+            region: Region {
+                x: 0.1,
+                y: 0.2,
+                w: 0.6,
+                h: 0.5,
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::CropRequested { region } => {
+                assert!((region.x - 0.1).abs() < f64::EPSILON);
+                assert!((region.y - 0.2).abs() < f64::EPSILON);
+                assert!((region.w - 0.6).abs() < f64::EPSILON);
+                assert!((region.h - 0.5).abs() < f64::EPSILON);
+            }
+            other => panic!("expected CropRequested, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_crop_requested_has_type_tag() {
+        let event = ViewerEvent::CropRequested {
+            region: Region {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "CropRequested");
+    }
+
+    // --- RevertRequested ---
+
+    #[test]
+    fn event_revert_requested_round_trip() {
+        let event = ViewerEvent::RevertRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(back, ViewerEvent::RevertRequested),
+            "expected RevertRequested"
+        );
+    }
+
+    #[test]
+    fn event_revert_requested_has_type_tag() {
+        let event = ViewerEvent::RevertRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "RevertRequested");
+    }
+
+    // --- DisplayModeChanged ---
+
+    #[test]
+    fn event_display_mode_changed_round_trip() {
+        let event = ViewerEvent::DisplayModeChanged {
+            mode: "binarized".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::DisplayModeChanged { mode } => {
+                assert_eq!(mode, "binarized");
+            }
+            other => panic!("expected DisplayModeChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_display_mode_changed_has_type_tag() {
+        let event = ViewerEvent::DisplayModeChanged {
+            mode: "original".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "DisplayModeChanged");
+    }
+
+    // --- ControlsPanelToggled ---
+
+    #[test]
+    fn event_controls_panel_toggled_round_trip() {
+        let event = ViewerEvent::ControlsPanelToggled { visible: true };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::ControlsPanelToggled { visible } => {
+                assert!(visible);
+            }
+            other => panic!("expected ControlsPanelToggled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_controls_panel_toggled_has_type_tag() {
+        let event = ViewerEvent::ControlsPanelToggled { visible: false };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "ControlsPanelToggled");
+    }
+
+    // --- SetControlsVisible command ---
+
+    #[test]
+    fn command_set_controls_visible_round_trip() {
+        let cmd = ViewerCommand::SetControlsVisible { visible: true };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetControlsVisible { visible } => {
+                assert!(visible);
+            }
+            other => panic!("expected SetControlsVisible, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_controls_visible_has_type_tag() {
+        let cmd = ViewerCommand::SetControlsVisible { visible: false };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "SetControlsVisible");
+    }
+
+    // --- SetPreprocessingValues command ---
+
+    #[test]
+    fn command_set_preprocessing_values_round_trip() {
+        let cmd = ViewerCommand::SetPreprocessingValues {
+            contrast: 1.5,
+            brightness: -20.0,
+            rotation: 5.0,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetPreprocessingValues {
+                contrast,
+                brightness,
+                rotation,
+            } => {
+                assert!((contrast - 1.5).abs() < f64::EPSILON);
+                assert!((brightness - (-20.0)).abs() < f64::EPSILON);
+                assert!((rotation - 5.0).abs() < f64::EPSILON);
+            }
+            other => panic!("expected SetPreprocessingValues, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_preprocessing_values_has_type_tag() {
+        let cmd = ViewerCommand::SetPreprocessingValues {
+            contrast: 1.0,
+            brightness: 0.0,
+            rotation: 0.0,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "SetPreprocessingValues");
     }
 }
 

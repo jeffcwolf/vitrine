@@ -47,6 +47,7 @@ enum Message {
     LoadManifest,
     ToggleMetadata,
     SendTestMetadata,
+    ToggleControls,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
     Tick,
@@ -88,6 +89,10 @@ impl App {
                 self.event_log.push("Toggled metadata panel".into());
             }
             Message::SendTestMetadata => self.send_test_metadata(),
+            Message::ToggleControls => {
+                self.send_to_viewer(ViewerCommand::SetControlsVisible { visible: true });
+                self.event_log.push("Sent SetControlsVisible(true)".into());
+            }
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
                     region: Region {
@@ -168,6 +173,7 @@ impl App {
             button("Load Manifest").on_press(Message::LoadManifest),
             button("Metadata").on_press(Message::SendTestMetadata),
             button("Toggle Meta").on_press(Message::ToggleMetadata),
+            button("Controls").on_press(Message::ToggleControls),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);

@@ -1,49 +1,97 @@
-# REFACTOR-EVIDENCE.md — Session 17
+# REFACTOR-EVIDENCE.md — Session 18
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (ViewerConfig struct, x/y
-fields), `crates/vitrine-window/src/native_window.rs` (NativeWindow::new,
-create_native_window, position logic), `crates/vitrine/src/lib.rs`
-(ViewerManager::open call site).
+**Examined:** `crates/vitrine-types/src/lib.rs` (new ViewerCommand/ViewerEvent
+variants), `assets/bridge.js` (controls panel functions), `assets/viewer.html`
+(panel structure), `assets/viewer.css` (panel styles),
+`crates/vitrine/examples/basic_viewer.rs` (ToggleControls).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does the position feature hide?** The Cocoa
-  `setFrameOrigin_` vs `center()` dispatch is hidden inside
-  `NativeWindow::new`. Callers pass `Option<i32>` values and do not
-  interact with NSPoint or Cocoa APIs.
-- **Is the module deeper after this change?** Yes — `NativeWindow::new`
-  now handles an additional concern (positioning) without adding any new
-  public types or functions.
-- **Any Red Flags?** No. No temporal decomposition, no pass-through
-  methods, no conjoined methods. The `match (x, y)` block is the natural
-  dispatch pattern.
+- **What complexity does the controls panel hide?** The entire CSS filter
+  preview system (brightness mapping formula, display mode state machine,
+  crop selection flow) is hidden behind the IPC boundary. The host app
+  sends `SetControlsVisible` and receives `PreprocessingApplied` with
+  values — it never touches CSS, DOM, or slider state.
+- **Is each module deeper after this change?** `bridge.js` gained
+  significant hidden complexity (slider→CSS mapping, mode switching
+  logic, crop state machine) behind two new command handlers. The
+  `vitrine-types` additions are vocabulary entries (new variants on
+  existing deep enums) — shallow by design, justified by ADR-001.
+- **Any Red Flags?** Checked all 13. No violations:
+  - RF1 (Shallow Module): No new modules created. New JS functions are
+    implementation details called internally.
+  - RF2 (Information Leakage): CSS brightness formula (−50..50 → 0.5..1.5)
+    documented in `applyCssFilters` JSDoc. Host app needs this mapping to
+    replicate accurately — this is a documented contract, not a leak.
+  - RF7 (Hard to Describe): Every function does one thing: `applyCssFilters`
+    applies, `removeCssFilters` removes, `onSliderChange` reacts to slider
+    input. No "and" in any function name.
+  - RF9 (Temporal Decomposition): Crop flow (start → select → confirm) is
+    driven by user actions and events, not by a caller sequence. Each
+    function stands alone and can be called independently.
 
-**Changes made:** None — no structural issues found.
+**Changes made:** None. Structure is clean as-is.
 
 ## Pass 2 — ARC names (surface)
 
-**Names reviewed:** `x`, `y` (ViewerConfig fields), `px`, `py` (local
-variables in NativeWindow::new match arm), `origin` (NSPoint local).
+**Examined:** All new names in Rust types and JavaScript functions.
 
-- `x` / `y` — standard screen coordinate names used in every windowing
-  API (Win32, Cocoa, X11, winit, tao). Pass misunderstanding test.
-- `px` / `py` — short-lived locals inside a 3-line match arm. Scope is
-  narrow. Clear from context (pixel coordinates extracted from Option).
-- `origin` — maps directly to Cocoa's `setFrameOrigin_` method.
+**Misunderstanding test results:**
 
-**Changes made:** None — all names pass.
+| Name | Could someone misunderstand this? | Verdict |
+|---|---|---|
+| `PreprocessingApplied` | "preprocessing" + "applied" clearly means the user confirmed slider adjustments | Pass |
+| `PreprocessingReset` | Clear: all preprocessing values returned to defaults | Pass |
+| `CropRequested` | Clear: user wants to crop (not "crop completed") | Pass |
+| `RevertRequested` | Clear: user wants the original back | Pass |
+| `DisplayModeChanged` | Clear: the display mode radio changed | Pass |
+| `ControlsPanelToggled` | Could be confused with SetControlsVisible — but matches MetadataPanelToggled pattern (user toggled) vs Set (programmatic). Consistent. | Pass |
+| `SetControlsVisible` | Matches `SetMetadataVisible` — command pattern | Pass |
+| `SetPreprocessingValues` | Clear: set slider positions programmatically | Pass |
+| `applyCssFilters` | Clear: applies CSS filters to DOM | Pass |
+| `removeCssFilters` | Clear: removes CSS filters | Pass |
+| `onSliderChange` | Clear: callback for slider input events | Pass |
+| `handleDisplayModeChange` | Clear: handles radio button change | Pass |
+| `onCropRegionSelected` | Clear: callback when a crop region is selected | Pass |
+| `setPreprocessingValues` | JS version of the command handler | Pass |
+| `_binarizedActive` | Clear: flag for whether binarized image is showing | Pass |
+| `_cropMode` | Clear: whether we're waiting for a crop selection | Pass |
+| `_pendingCropRegion` | Clear: the selected region awaiting confirmation | Pass |
+| `_applyPending` | Clear: Apply clicked, waiting for host response | Pass |
+
+**Banned words check:** No "data", "info", "handle", "process", "manager" in
+new names (except `handleDisplayModeChange` which follows the existing
+`handleCommand` pattern in bridge.js).
+
+**Changes made:** None. All names pass.
 
 ## Pass 3 — ARC expression (surface)
 
-**Examined:** All new/modified code in native_window.rs and lib.rs.
+**Examined:** All new code in bridge.js, viewer.html, viewer.css, lib.rs.
 
-- Doc comments explain *why* `None` exists (OS default behavior) and
-  the Cocoa coordinate convention (consumer responsibility).
-- The `match (x, y)` is a guard pattern — explicit branches, no nesting.
-- No comments restate code. The `// Position the window` comment explains
-  intent, not mechanics.
-- Every function still does one thing at one level of abstraction.
+**Comments audit:**
+- `applyCssFilters` has a decision comment documenting the brightness mapping
+  formula — this is a non-obvious mapping that the host app must replicate.
+  Appropriate decision comment.
+- CSS rotation comment documents the known risk of OSD coordinate interaction.
+  Appropriate warning comment.
+- No comments that restate code. Each JSDoc describes what the function does,
+  not how.
 
-**Changes made:** None — no issues found.
+**Guard clauses:**
+- `applyCssFilters`: guard clause `if (!container) return;` at top
+- `removeCssFilters`: guard clause `if (!container) return;` at top
+- `setControlsVisible`: No guard needed (DOM queries are safe on null)
+- `onCropRegionSelected`: No deep nesting
+
+**One function, one thing:**
+- `applyCssFilters`: applies CSS filters (one thing)
+- `removeCssFilters`: removes CSS filters (one thing)
+- `onSliderChange`: decides whether to switch display mode (one thing)
+- `handleDisplayModeChange`: applies the selected display mode (one thing)
+- `startCropMode` / `onCropRegionSelected` / `confirmCrop` / `cancelCrop` /
+  `exitCropMode`: each handles one step of the crop state machine
+
+**Changes made:** None. Expression is clean.

@@ -10,12 +10,78 @@
     <div id="viewer" style="width:100vw; height:100vh; display:flex;">
         <!-- Thumbnail sidebar — shown only when an image set is loaded -->
         <div id="thumb-sidebar" style="display:none;"></div>
+        <!-- Controls panel — left sidebar, hidden by default -->
+        <div id="controls-panel" style="display:none;">
+            <div id="controls-header">
+                <span id="controls-title">Controls</span>
+                <button id="controls-collapse" title="Collapse controls panel">&lsaquo;</button>
+            </div>
+            <div id="controls-content">
+                <!-- Display mode toggle -->
+                <div class="controls-section">
+                    <div class="controls-section-heading">Display Mode</div>
+                    <div id="display-mode-group" class="display-mode-group">
+                        <label class="display-mode-option">
+                            <input type="radio" name="display-mode" value="original" checked> Original
+                        </label>
+                        <label class="display-mode-option">
+                            <input type="radio" name="display-mode" value="processed"> Processed
+                        </label>
+                        <label class="display-mode-option">
+                            <input type="radio" name="display-mode" value="binarized"> Binarized
+                        </label>
+                    </div>
+                </div>
+                <!-- Preprocessing sliders -->
+                <div class="controls-section">
+                    <div class="controls-section-heading">Preprocessing</div>
+                    <div class="slider-group">
+                        <label class="slider-label">Contrast: <span id="contrast-value">1.00</span></label>
+                        <input type="range" id="contrast-slider" min="0.5" max="2.0" step="0.05" value="1.0">
+                    </div>
+                    <div class="slider-group">
+                        <label class="slider-label">Brightness: <span id="brightness-value">0</span></label>
+                        <input type="range" id="brightness-slider" min="-50" max="50" step="1" value="0">
+                    </div>
+                    <div class="slider-group">
+                        <label class="slider-label">Rotation: <span id="rotation-value">0.0&deg;</span></label>
+                        <input type="range" id="rotation-slider" min="-10" max="10" step="0.5" value="0">
+                    </div>
+                </div>
+                <!-- Apply / Reset buttons -->
+                <div class="controls-section controls-buttons">
+                    <button id="apply-btn" class="controls-btn controls-btn-primary">Apply</button>
+                    <button id="reset-btn" class="controls-btn">Reset</button>
+                </div>
+                <!-- Crop section -->
+                <div class="controls-section">
+                    <div class="controls-section-heading">Crop</div>
+                    <button id="crop-btn" class="controls-btn">Crop</button>
+                    <div id="crop-instructions" style="display:none;" class="crop-instructions">
+                        Shift+drag on the image to select the crop region
+                    </div>
+                    <div id="crop-confirm" style="display:none;" class="crop-confirm">
+                        <div id="crop-coords" class="crop-coords"></div>
+                        <div class="crop-confirm-buttons">
+                            <button id="crop-confirm-btn" class="controls-btn controls-btn-primary">Confirm Crop</button>
+                            <button id="crop-cancel-btn" class="controls-btn">Cancel</button>
+                        </div>
+                    </div>
+                </div>
+                <!-- Revert -->
+                <div class="controls-section">
+                    <button id="revert-btn" class="controls-btn">Revert to Original</button>
+                </div>
+            </div>
+        </div>
         <!-- Main content area -->
         <div id="viewer-main" style="flex:1; position:relative; height:100%;">
             <!-- OpenSeadragon container — shown for images and rasterized PDFs -->
             <div id="osd-container" style="width:100%; height:100%;"></div>
             <!-- PDF.js container — shown for interactive PDFs -->
             <div id="pdf-container" style="display:none; width:100%; height:100%; overflow:auto;"></div>
+            <!-- Controls panel toggle button -->
+            <button id="controls-toggle" title="Toggle controls panel" style="display:none;">&#9881;</button>
             <!-- Metadata panel toggle button -->
             <button id="metadata-toggle" title="Toggle metadata panel">&#9432;</button>
         </div>
