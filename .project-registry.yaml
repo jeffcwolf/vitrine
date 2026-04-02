@@ -1,4 +1,4 @@
-name: vitrine
+name: Vitrine
 description: "A Rust library crate that gives Iced desktop applications a full-featured viewer window for high-resolution images and PDFs, with IIIF tile loading, deep zoom, annotation overlays, and user-drawn selections."
 status: active
 category: library
