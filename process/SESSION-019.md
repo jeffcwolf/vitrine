@@ -20,3 +20,14 @@ DECISION  Non-Rect overlays (Circle/Polygon) show dashed selection border
 DECISION  Cursor feedback: resize handles show directional cursors,
           inside selected overlay shows "move", drawing mode shows "crosshair",
           default shows "default". Updated on every mousemove.
+REFACTOR  Pass 1 — Ousterhout: checked all 13 Red Flags against new code.
+          No violations. findOverlayById extracts real pattern across 6 sites.
+REFACTOR  Pass 2 — ARC names: misunderstanding test on 19 new names. All pass.
+          No banned words. Scope-proportionality verified.
+REFACTOR  Pass 3 — ARC expression: no restating comments. Guard clauses via
+          early returns in all handlers. Each function does one thing.
+GATE  cargo test -p vitrine-types — PASS (117 tests)
+GATE  cargo test -p vitrine-server — PASS (68 tests)
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server — PASS (vitrine-window
+      requires webkit2gtk, known limitation)
