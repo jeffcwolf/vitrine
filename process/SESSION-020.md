@@ -1,0 +1,28 @@
+READ  livery/CLAUDE-base.md
+READ  CLAUDE.md
+READ  SPEC.md
+READ  ARCHITECTURE.md
+READ  SESSIONS.md (Sessions 18–19)
+READ  assets/bridge.js — controls panel, overlay system, drawing mode, interaction handlers
+READ  assets/viewer.html — controls panel HTML structure
+READ  assets/viewer.css — controls panel styling
+READ  crates/vitrine-types/src/lib.rs — ViewerCommand, ViewerEvent enums, existing tests
+READ  crates/vitrine/examples/basic_viewer.rs — example app
+DECISION  New event types: AutoSegmentRequested (unit), ExtractFeaturesRequested (unit),
+          AllRegionsCleared (unit) — all fieldless to keep viewer ignorant of algorithms
+DECISION  New command type: ExtractionComplete { success: bool, message: String } —
+          viewer shows result, host controls the logic
+DECISION  Region list shows only overlays with group "segmentation" or "auto-segment" —
+          other overlays (test, comparison) excluded from list
+DECISION  AllRegionsCleared as single batch event — simpler than N individual OverlayDeleted events
+DECISION  Region list placed between crop/revert section and new segmentation action buttons
+RED   event_auto_segment_requested_round_trip — expected: compile error (variant missing)
+RED   event_auto_segment_requested_has_type_tag — expected: compile error (variant missing)
+RED   event_extract_features_requested_round_trip — expected: compile error (variant missing)
+RED   event_extract_features_requested_has_type_tag — expected: compile error (variant missing)
+RED   event_all_regions_cleared_round_trip — expected: compile error (variant missing)
+RED   event_all_regions_cleared_has_type_tag — expected: compile error (variant missing)
+RED   command_extraction_complete_round_trip — expected: compile error (variant missing)
+RED   command_extraction_complete_has_type_tag — expected: compile error (variant missing)
+GREEN all 8 new tests pass (125 total) — AutoSegmentRequested, ExtractFeaturesRequested,
+      AllRegionsCleared (events), ExtractionComplete (command)

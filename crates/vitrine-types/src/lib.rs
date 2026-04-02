@@ -386,6 +386,16 @@ pub enum ViewerCommand {
         /// Rotation in degrees (-10.0–10.0, default 0.0).
         rotation: f64,
     },
+    /// Notify the viewer that feature extraction completed.
+    ///
+    /// The controls panel updates its loading state and shows the result
+    /// message. Sent by the host app in response to `ExtractFeaturesRequested`.
+    ExtractionComplete {
+        /// Whether extraction succeeded.
+        success: bool,
+        /// Human-readable result or error message shown in the controls panel.
+        message: String,
+    },
     /// Apply a visual theme to the viewer.
     SetTheme {
         /// Theme name or configuration string.
@@ -547,6 +557,21 @@ pub enum ViewerEvent {
         /// Whether the panel is now visible.
         visible: bool,
     },
+    /// The user clicked the Auto-segment button in the controls panel.
+    ///
+    /// The host app should run its segmentation algorithm and respond with
+    /// `AddOverlays` containing the resulting bounding boxes (group: `"auto-segment"`).
+    AutoSegmentRequested,
+    /// The user clicked the Extract Features button in the controls panel.
+    ///
+    /// The host app should run feature extraction on the current regions and
+    /// respond with `ExtractionComplete` when done.
+    ExtractFeaturesRequested,
+    /// The user clicked Clear All to remove all segmentation regions.
+    ///
+    /// All overlays in groups `"segmentation"` and `"auto-segment"` have been
+    /// removed from the viewer. The host app should sync its data store.
+    AllRegionsCleared,
     /// A non-recoverable error occurred in the viewer.
     Error {
         /// Human-readable error description.
@@ -2488,6 +2513,99 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["type"], "SetPreprocessingValues");
+    }
+
+    // --- AutoSegmentRequested event ---
+
+    #[test]
+    fn event_auto_segment_requested_round_trip() {
+        let event = ViewerEvent::AutoSegmentRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(back, ViewerEvent::AutoSegmentRequested),
+            "expected AutoSegmentRequested, got {back:?}"
+        );
+    }
+
+    #[test]
+    fn event_auto_segment_requested_has_type_tag() {
+        let event = ViewerEvent::AutoSegmentRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "AutoSegmentRequested");
+    }
+
+    // --- ExtractFeaturesRequested event ---
+
+    #[test]
+    fn event_extract_features_requested_round_trip() {
+        let event = ViewerEvent::ExtractFeaturesRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(back, ViewerEvent::ExtractFeaturesRequested),
+            "expected ExtractFeaturesRequested, got {back:?}"
+        );
+    }
+
+    #[test]
+    fn event_extract_features_requested_has_type_tag() {
+        let event = ViewerEvent::ExtractFeaturesRequested;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "ExtractFeaturesRequested");
+    }
+
+    // --- AllRegionsCleared event ---
+
+    #[test]
+    fn event_all_regions_cleared_round_trip() {
+        let event = ViewerEvent::AllRegionsCleared;
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(back, ViewerEvent::AllRegionsCleared),
+            "expected AllRegionsCleared, got {back:?}"
+        );
+    }
+
+    #[test]
+    fn event_all_regions_cleared_has_type_tag() {
+        let event = ViewerEvent::AllRegionsCleared;
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "AllRegionsCleared");
+    }
+
+    // --- ExtractionComplete command ---
+
+    #[test]
+    fn command_extraction_complete_round_trip() {
+        let cmd = ViewerCommand::ExtractionComplete {
+            success: true,
+            message: "Features extracted for 3 regions".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::ExtractionComplete { success, message } => {
+                assert!(success);
+                assert_eq!(message, "Features extracted for 3 regions");
+            }
+            other => panic!("expected ExtractionComplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_extraction_complete_has_type_tag() {
+        let cmd = ViewerCommand::ExtractionComplete {
+            success: false,
+            message: "Failed".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "ExtractionComplete");
     }
 }
 
