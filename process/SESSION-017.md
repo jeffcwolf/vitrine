@@ -22,3 +22,5 @@ REFACTOR  Pass 3 — ARC expression: doc comments explain why, guard pattern use
 GATE  cargo fmt --check — PASS
 GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
 GATE  cargo test -p vitrine-types -p vitrine-server — PASS (166 tests)
+GATE  livery/bin/lint-rules — check 4 (missing docs) fails on vitrine-window/vitrine (cannot compile without webkit2gtk, pre-existing)
+DEFER  scripts/validate.sh — requires webkit2gtk (user runs on macOS)
