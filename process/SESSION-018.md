@@ -38,3 +38,10 @@ GREEN controls panel CSS — viewer.css updated with 260px left sidebar styles
 GREEN controls panel JS — bridge.js: display mode toggle, slider preview,
       apply/reset, crop flow, revert, command wiring for SetControlsVisible
       and SetPreprocessingValues
+GREEN basic_viewer.rs — ToggleControls message, Controls button
+REFACTOR  Pass 1 (Ousterhout) — checked all 13 Red Flags on new code, no violations.
+          Controls panel hides CSS filter state machine behind IPC boundary.
+REFACTOR  Pass 2 (ARC names) — misunderstanding test on 18 new names, all pass.
+          Naming consistent with existing patterns (MetadataPanelToggled → ControlsPanelToggled).
+REFACTOR  Pass 3 (ARC expression) — no restating comments, guard clauses present,
+          each function does one thing. Brightness mapping documented as decision comment.
