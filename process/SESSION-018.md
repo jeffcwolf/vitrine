@@ -22,3 +22,19 @@ RED   event_controls_panel_toggled_round_trip — expected: compile error (varia
 RED   command_set_controls_visible_round_trip — expected: compile error (variant missing)
 RED   command_set_preprocessing_values_round_trip — expected: compile error (variant missing)
 GREEN all 8 new type tests — adding variants to ViewerEvent and ViewerCommand
+REFACTOR  Pass 1 — new types are vocabulary additions to existing deep enums,
+          no structural changes needed
+REFACTOR  Pass 2 — names: contrast/brightness/rotation match the CSS filter
+          property names exactly; mode is a String matching JS conventions
+REFACTOR  Pass 3 — doc comments explain host-app contract, no restating code
+DECISION  Controls panel HTML/CSS/JS: mirror metadata panel pattern (right sidebar)
+          but on the left side. 260px width. Hidden by default.
+DECISION  CSS rotation preview: apply to osd-container via CSS transform. If it
+          breaks overlay positioning, defer rotation preview (document decision).
+DECISION  Crop flow: reuse existing RegionSelected event from Shift+drag, add
+          listener in controls panel JS to catch it and show confirm/cancel.
+GREEN controls panel HTML structure — viewer.html updated with panel div
+GREEN controls panel CSS — viewer.css updated with 260px left sidebar styles
+GREEN controls panel JS — bridge.js: display mode toggle, slider preview,
+      apply/reset, crop flow, revert, command wiring for SetControlsVisible
+      and SetPreprocessingValues

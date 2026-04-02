@@ -72,6 +72,37 @@ var _intrinsicMetadataSections = [];
 var _metadataPanelVisible = false;
 
 // ---------------------------------------------------------------------------
+// Controls panel state
+// ---------------------------------------------------------------------------
+
+/** @type {boolean} Whether the controls panel is currently visible. */
+var _controlsPanelVisible = false;
+
+/** @type {string} Current display mode: "original", "processed", or "binarized". */
+var _displayMode = "original";
+
+/** @type {number} Current contrast slider value (CSS filter multiplier). */
+var _contrastValue = 1.0;
+
+/** @type {number} Current brightness slider value (-50 to 50 offset). */
+var _brightnessValue = 0;
+
+/** @type {number} Current rotation slider value (-10 to 10 degrees). */
+var _rotationValue = 0.0;
+
+/** @type {boolean} Whether the binarized image is currently displayed. */
+var _binarizedActive = false;
+
+/** @type {boolean} Whether crop mode is active (waiting for region selection). */
+var _cropMode = false;
+
+/** @type {Object|null} Pending crop region from RegionSelected event. */
+var _pendingCropRegion = null;
+
+/** @type {boolean} Whether Apply has been clicked and we await host response. */
+var _applyPending = false;
+
+// ---------------------------------------------------------------------------
 // Overlay storage
 // ---------------------------------------------------------------------------
 
@@ -728,15 +759,20 @@ function setupInteractionHandlers() {
                 var selH = maxY - minY;
 
                 if (selW > 0.001 && selH > 0.001) {
+                    var selectedRegion = {
+                        x: minX,
+                        y: minY,
+                        w: selW,
+                        h: selH
+                    };
                     sendEvent({
                         type: "RegionSelected",
-                        region: {
-                            x: minX,
-                            y: minY,
-                            w: selW,
-                            h: selH
-                        }
+                        region: selectedRegion
                     });
+                    // Feed the selection into crop mode if active.
+                    if (_cropMode) {
+                        onCropRegionSelected(selectedRegion);
+                    }
                 }
 
                 _regionSelecting = false;
@@ -917,6 +953,18 @@ function handleCommand(commandJson) {
                 setMetadataVisible(commandJson.visible);
                 break;
 
+            case "SetControlsVisible":
+                setControlsVisible(commandJson.visible);
+                break;
+
+            case "SetPreprocessingValues":
+                setPreprocessingValues(
+                    commandJson.contrast,
+                    commandJson.brightness,
+                    commandJson.rotation
+                );
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -945,6 +993,20 @@ function loadImage(command) {
 
     // Switch from PDF mode to image mode if needed.
     switchToImageMode();
+
+    // If an Apply operation was pending, the host has responded with the
+    // processed image. Reset the button and remove CSS filters since the
+    // image itself now reflects the adjustments.
+    if (_applyPending) {
+        resetApplyButton();
+        removeCssFilters();
+    }
+
+    // If binarized mode is active, the incoming image is already binarized —
+    // do not apply CSS filters.
+    if (_binarizedActive) {
+        removeCssFilters();
+    }
 
     // When a direct LoadImage is used (not from an image set), clear set state
     // and hide the thumbnail sidebar.
@@ -2377,7 +2439,7 @@ function renderMetadataPanel() {
 
 /**
  * Resize the viewer container to account for visible sidebars.
- * Called when the metadata panel or thumbnail sidebar shows/hides.
+ * Called when the metadata panel, controls panel, or thumbnail sidebar shows/hides.
  */
 function resizeViewerForPanels() {
     // The flex layout handles sizing automatically, but OSD needs a
@@ -2531,11 +2593,396 @@ function testCoordinateRoundTrip() {
 }
 
 // ---------------------------------------------------------------------------
+// Controls panel
+// ---------------------------------------------------------------------------
+
+/**
+ * Show or hide the controls panel programmatically.
+ * @param {boolean} visible
+ */
+function setControlsVisible(visible) {
+    _controlsPanelVisible = !!visible;
+    var panel = document.getElementById("controls-panel");
+    var toggle = document.getElementById("controls-toggle");
+    if (panel) {
+        panel.style.display = _controlsPanelVisible ? "" : "none";
+    }
+    if (toggle) {
+        toggle.style.display = _controlsPanelVisible ? "none" : "";
+    }
+    resizeViewerForPanels();
+    sendEvent({ type: "ControlsPanelToggled", visible: _controlsPanelVisible });
+}
+
+/**
+ * Set up event listeners for the controls panel UI elements.
+ * Called once during bootstrap.
+ */
+function setupControlsPanel() {
+    // Collapse button hides the panel.
+    var collapseBtn = document.getElementById("controls-collapse");
+    if (collapseBtn) {
+        collapseBtn.addEventListener("click", function () {
+            setControlsVisible(false);
+        });
+    }
+
+    // Toggle button shows the panel (visible when panel is hidden).
+    var toggleBtn = document.getElementById("controls-toggle");
+    if (toggleBtn) {
+        toggleBtn.addEventListener("click", function () {
+            setControlsVisible(true);
+        });
+    }
+
+    // Display mode radio buttons.
+    var radios = document.querySelectorAll('input[name="display-mode"]');
+    for (var i = 0; i < radios.length; i++) {
+        radios[i].addEventListener("change", function () {
+            handleDisplayModeChange(this.value);
+        });
+    }
+
+    // Sliders — live CSS filter preview on input.
+    var contrastSlider = document.getElementById("contrast-slider");
+    var brightnessSlider = document.getElementById("brightness-slider");
+    var rotationSlider = document.getElementById("rotation-slider");
+
+    if (contrastSlider) {
+        contrastSlider.addEventListener("input", function () {
+            _contrastValue = parseFloat(this.value);
+            document.getElementById("contrast-value").textContent = _contrastValue.toFixed(2);
+            onSliderChange();
+        });
+    }
+
+    if (brightnessSlider) {
+        brightnessSlider.addEventListener("input", function () {
+            _brightnessValue = parseInt(this.value, 10);
+            document.getElementById("brightness-value").textContent = _brightnessValue;
+            onSliderChange();
+        });
+    }
+
+    if (rotationSlider) {
+        rotationSlider.addEventListener("input", function () {
+            _rotationValue = parseFloat(this.value);
+            document.getElementById("rotation-value").textContent = _rotationValue.toFixed(1) + "\u00b0";
+            onSliderChange();
+        });
+    }
+
+    // Apply button.
+    var applyBtn = document.getElementById("apply-btn");
+    if (applyBtn) {
+        applyBtn.addEventListener("click", function () {
+            _applyPending = true;
+            applyBtn.textContent = "Applying\u2026";
+            applyBtn.disabled = true;
+            sendEvent({
+                type: "PreprocessingApplied",
+                contrast: _contrastValue,
+                brightness: _brightnessValue,
+                rotation: _rotationValue
+            });
+        });
+    }
+
+    // Reset button.
+    var resetBtn = document.getElementById("reset-btn");
+    if (resetBtn) {
+        resetBtn.addEventListener("click", function () {
+            resetPreprocessing();
+            sendEvent({ type: "PreprocessingReset" });
+        });
+    }
+
+    // Crop button.
+    var cropBtn = document.getElementById("crop-btn");
+    if (cropBtn) {
+        cropBtn.addEventListener("click", function () {
+            startCropMode();
+        });
+    }
+
+    // Crop confirm button.
+    var cropConfirmBtn = document.getElementById("crop-confirm-btn");
+    if (cropConfirmBtn) {
+        cropConfirmBtn.addEventListener("click", function () {
+            confirmCrop();
+        });
+    }
+
+    // Crop cancel button.
+    var cropCancelBtn = document.getElementById("crop-cancel-btn");
+    if (cropCancelBtn) {
+        cropCancelBtn.addEventListener("click", function () {
+            cancelCrop();
+        });
+    }
+
+    // Revert button.
+    var revertBtn = document.getElementById("revert-btn");
+    if (revertBtn) {
+        revertBtn.addEventListener("click", function () {
+            sendEvent({ type: "RevertRequested" });
+        });
+    }
+}
+
+/**
+ * Handle a display mode radio button change.
+ * @param {string} mode - "original", "processed", or "binarized".
+ */
+function handleDisplayModeChange(mode) {
+    _displayMode = mode;
+
+    if (mode === "original") {
+        removeCssFilters();
+        _binarizedActive = false;
+    } else if (mode === "processed") {
+        applyCssFilters();
+        _binarizedActive = false;
+    } else if (mode === "binarized") {
+        removeCssFilters();
+        _binarizedActive = true;
+        sendEvent({ type: "DisplayModeChanged", mode: "binarized" });
+    }
+
+    if (mode !== "binarized") {
+        sendEvent({ type: "DisplayModeChanged", mode: mode });
+    }
+}
+
+/**
+ * Called when any preprocessing slider changes value.
+ * Applies live CSS filter preview and auto-switches to "processed" mode
+ * if any value differs from default. Switches back to "original" if all
+ * values return to defaults.
+ */
+function onSliderChange() {
+    var isDefault = Math.abs(_contrastValue - 1.0) < 0.001 &&
+                    _brightnessValue === 0 &&
+                    Math.abs(_rotationValue) < 0.001;
+
+    if (isDefault && _displayMode === "processed") {
+        setDisplayModeRadio("original");
+        _displayMode = "original";
+        removeCssFilters();
+        sendEvent({ type: "DisplayModeChanged", mode: "original" });
+    } else if (!isDefault && _displayMode === "original") {
+        setDisplayModeRadio("processed");
+        _displayMode = "processed";
+        applyCssFilters();
+        sendEvent({ type: "DisplayModeChanged", mode: "processed" });
+    } else if (_displayMode === "processed") {
+        applyCssFilters();
+    }
+}
+
+/**
+ * Apply CSS filters to the OSD container based on current slider values.
+ *
+ * CSS filter mapping:
+ * - contrast: direct pass-through (CSS contrast(1.0) = identity)
+ * - brightness: map -50..50 to 0.5..1.5 (CSS brightness(1.0) = identity)
+ * - rotation: CSS transform rotate() on the container
+ */
+function applyCssFilters() {
+    var container = document.getElementById("osd-container");
+    if (!container) return;
+
+    // CSS brightness maps: -50 → 0.5, 0 → 1.0, 50 → 1.5
+    var cssBrightness = 1.0 + (_brightnessValue / 100.0);
+    var filterStr = "contrast(" + _contrastValue + ") brightness(" + cssBrightness + ")";
+    container.style.filter = filterStr;
+
+    // Rotation via CSS transform.
+    // This may interact with OSD coordinate system — if it causes problems
+    // with overlays, defer rotation preview (see session spec note).
+    if (Math.abs(_rotationValue) > 0.001) {
+        container.style.transform = "rotate(" + _rotationValue + "deg)";
+    } else {
+        container.style.transform = "";
+    }
+}
+
+/**
+ * Remove all CSS filters and transforms from the OSD container.
+ */
+function removeCssFilters() {
+    var container = document.getElementById("osd-container");
+    if (!container) return;
+    container.style.filter = "";
+    container.style.transform = "";
+}
+
+/**
+ * Set the display mode radio button to match a given mode.
+ * @param {string} mode - "original", "processed", or "binarized".
+ */
+function setDisplayModeRadio(mode) {
+    var radios = document.querySelectorAll('input[name="display-mode"]');
+    for (var i = 0; i < radios.length; i++) {
+        radios[i].checked = (radios[i].value === mode);
+    }
+}
+
+/**
+ * Reset all preprocessing sliders to defaults and remove CSS filters.
+ */
+function resetPreprocessing() {
+    _contrastValue = 1.0;
+    _brightnessValue = 0;
+    _rotationValue = 0.0;
+    _displayMode = "original";
+    _binarizedActive = false;
+
+    var contrastSlider = document.getElementById("contrast-slider");
+    var brightnessSlider = document.getElementById("brightness-slider");
+    var rotationSlider = document.getElementById("rotation-slider");
+
+    if (contrastSlider) contrastSlider.value = "1.0";
+    if (brightnessSlider) brightnessSlider.value = "0";
+    if (rotationSlider) rotationSlider.value = "0";
+
+    document.getElementById("contrast-value").textContent = "1.00";
+    document.getElementById("brightness-value").textContent = "0";
+    document.getElementById("rotation-value").textContent = "0.0\u00b0";
+
+    setDisplayModeRadio("original");
+    removeCssFilters();
+    resetApplyButton();
+}
+
+/**
+ * Reset the Apply button to its default state.
+ */
+function resetApplyButton() {
+    _applyPending = false;
+    var applyBtn = document.getElementById("apply-btn");
+    if (applyBtn) {
+        applyBtn.textContent = "Apply";
+        applyBtn.disabled = false;
+    }
+}
+
+/**
+ * Set preprocessing slider values programmatically (from SetPreprocessingValues command).
+ * @param {number} contrast - Contrast multiplier.
+ * @param {number} brightness - Brightness offset.
+ * @param {number} rotation - Rotation in degrees.
+ */
+function setPreprocessingValues(contrast, brightness, rotation) {
+    _contrastValue = contrast;
+    _brightnessValue = brightness;
+    _rotationValue = rotation;
+
+    var contrastSlider = document.getElementById("contrast-slider");
+    var brightnessSlider = document.getElementById("brightness-slider");
+    var rotationSlider = document.getElementById("rotation-slider");
+
+    if (contrastSlider) contrastSlider.value = String(contrast);
+    if (brightnessSlider) brightnessSlider.value = String(brightness);
+    if (rotationSlider) rotationSlider.value = String(rotation);
+
+    document.getElementById("contrast-value").textContent = contrast.toFixed(2);
+    document.getElementById("brightness-value").textContent = String(Math.round(brightness));
+    document.getElementById("rotation-value").textContent = rotation.toFixed(1) + "\u00b0";
+
+    var isDefault = Math.abs(contrast - 1.0) < 0.001 &&
+                    brightness === 0 &&
+                    Math.abs(rotation) < 0.001;
+
+    if (isDefault) {
+        setDisplayModeRadio("original");
+        _displayMode = "original";
+        removeCssFilters();
+    } else {
+        setDisplayModeRadio("processed");
+        _displayMode = "processed";
+        applyCssFilters();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Crop mode
+// ---------------------------------------------------------------------------
+
+/**
+ * Enter crop mode: show instructions, wait for RegionSelected event.
+ */
+function startCropMode() {
+    _cropMode = true;
+    _pendingCropRegion = null;
+    var instructions = document.getElementById("crop-instructions");
+    var confirm = document.getElementById("crop-confirm");
+    if (instructions) instructions.style.display = "";
+    if (confirm) confirm.style.display = "none";
+}
+
+/**
+ * Called when a RegionSelected event arrives while crop mode is active.
+ * Shows the confirm/cancel UI with the selected coordinates.
+ * @param {Object} region - {x, y, w, h} in normalized coordinates.
+ */
+function onCropRegionSelected(region) {
+    _pendingCropRegion = region;
+    var instructions = document.getElementById("crop-instructions");
+    var confirm = document.getElementById("crop-confirm");
+    var coords = document.getElementById("crop-coords");
+
+    if (instructions) instructions.style.display = "none";
+    if (confirm) confirm.style.display = "";
+    if (coords) {
+        coords.textContent = "x:" + region.x.toFixed(3) +
+            " y:" + region.y.toFixed(3) +
+            " w:" + region.w.toFixed(3) +
+            " h:" + region.h.toFixed(3);
+    }
+}
+
+/**
+ * Confirm the pending crop and send the CropRequested event.
+ */
+function confirmCrop() {
+    if (_pendingCropRegion) {
+        sendEvent({
+            type: "CropRequested",
+            region: _pendingCropRegion
+        });
+    }
+    exitCropMode();
+}
+
+/**
+ * Cancel the pending crop without sending an event.
+ */
+function cancelCrop() {
+    exitCropMode();
+}
+
+/**
+ * Exit crop mode: hide instructions and confirm UI, reset state.
+ */
+function exitCropMode() {
+    _cropMode = false;
+    _pendingCropRegion = null;
+    var instructions = document.getElementById("crop-instructions");
+    var confirm = document.getElementById("crop-confirm");
+    if (instructions) instructions.style.display = "none";
+    if (confirm) confirm.style.display = "none";
+}
+
+// ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
 
 // Expose handleCommand globally for wry's evaluate_script.
 window.handleCommand = handleCommand;
+
+// Set up the controls panel event listeners.
+setupControlsPanel();
 
 // Send Ready event on page load.
 if (document.readyState === "complete" || document.readyState === "interactive") {
