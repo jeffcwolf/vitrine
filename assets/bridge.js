@@ -99,6 +99,9 @@ var _cropMode = false;
 /** @type {Object|null} Pending crop region from RegionSelected event. */
 var _pendingCropRegion = null;
 
+/** @type {{startNorm: {x: number, y: number}, endNorm: {x: number, y: number}}|null} Crop selection to render until confirm/cancel. */
+var _cropSelection = null;
+
 /** @type {boolean} Whether Apply has been clicked and we await host response. */
 var _applyPending = false;
 
@@ -459,6 +462,10 @@ function attachViewerEventListeners() {
                 width: size.x,
                 height: size.y
             });
+            var statusEl = document.getElementById("status");
+            if (statusEl) {
+                statusEl.textContent = size.x + " \u00d7 " + size.y + " px";
+            }
             populateImageIntrinsicMetadata(size.x, size.y);
             testCoordinateRoundTrip();
         }
@@ -507,6 +514,26 @@ function redrawOverlays() {
     // Draw region selection rubber band.
     if (_regionSelecting && _regionStart && _regionCurrent) {
         drawSelectionRubberBand(ctx);
+    }
+
+    // Draw persistent crop selection (visible until confirm/cancel).
+    if (_cropSelection) {
+        var csTopLeft = normalizedToCanvasPixel(
+            _cropSelection.startNorm.x, _cropSelection.startNorm.y
+        );
+        var csBottomRight = normalizedToCanvasPixel(
+            _cropSelection.endNorm.x, _cropSelection.endNorm.y
+        );
+        ctx.save();
+        ctx.strokeStyle = "#ff8800";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 3]);
+        ctx.fillStyle = "rgba(255, 136, 0, 0.15)";
+        var csW = csBottomRight.x - csTopLeft.x;
+        var csH = csBottomRight.y - csTopLeft.y;
+        ctx.fillRect(csTopLeft.x, csTopLeft.y, csW, csH);
+        ctx.strokeRect(csTopLeft.x, csTopLeft.y, csW, csH);
+        ctx.restore();
     }
 
     // Draw in-progress drawing preview.
@@ -1277,6 +1304,10 @@ function setupInteractionHandlers() {
                     });
                     // Feed the selection into crop mode if active.
                     if (_cropMode) {
+                        _cropSelection = {
+                            startNorm: { x: minX, y: minY },
+                            endNorm: { x: maxX, y: maxY }
+                        };
                         onCropRegionSelected(selectedRegion);
                     }
                 }
@@ -2987,12 +3018,13 @@ function resizeViewerForPanels() {
     // resize notification to adjust its viewport.
     // Delay to let the flex layout settle before telling OSD to resize.
     setTimeout(function () {
-        if (window.vitrineViewer && window.vitrineViewer.viewport) {
-            window.vitrineViewer.viewport.resize();
-            window.vitrineViewer.viewport.goHome(true);
-            resizeOverlayCanvas();
-            redrawOverlays();
-        }
+        var container = document.getElementById("osd-container");
+        if (!container || !window.vitrineViewer || !window.vitrineViewer.viewport) return;
+        var newSize = new OpenSeadragon.Point(container.clientWidth, container.clientHeight);
+        window.vitrineViewer.viewport.resize(newSize);
+        window.vitrineViewer.viewport.goHome(true);
+        resizeOverlayCanvas();
+        redrawOverlays();
     }, 50);
 }
 
@@ -3513,6 +3545,7 @@ function cancelCrop() {
 function exitCropMode() {
     _cropMode = false;
     _pendingCropRegion = null;
+    _cropSelection = null;
     var instructions = document.getElementById("crop-instructions");
     var confirm = document.getElementById("crop-confirm");
     if (instructions) instructions.style.display = "none";
@@ -3521,6 +3554,7 @@ function exitCropMode() {
     if (window.vitrineViewer && !_drawingMode) {
         window.vitrineViewer.setMouseNavEnabled(true);
     }
+    redrawOverlays();
 }
 
 // ---------------------------------------------------------------------------
