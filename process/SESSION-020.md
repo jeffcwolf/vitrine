@@ -32,3 +32,10 @@ DECISION  rebuildRegionList() called from every overlay mutation point: addOverl
 DECISION  selectAndNavigateToOverlay: 20% padding on fitBounds + brief highlight flash (400ms)
 DECISION  Auto-segment button loading state reset when AddOverlays arrives with auto-segment group
 DECISION  Extract result auto-hides after 5 seconds
+REFACTOR  Pass 1 (Ousterhout): checked all 13 Red Flags on new functions —
+          no violations. selectAndNavigateToOverlay "and" is intentional
+          coordination, not multiple responsibilities.
+REFACTOR  Pass 2 (ARC names): misunderstanding test on 20 new names — all pass.
+          No banned words.
+REFACTOR  Pass 3 (ARC expression): no restating comments, guard clauses used,
+          max nesting 2, decision comments present.
