@@ -1993,4 +1993,133 @@ serde derives (tested by round-trip). JavaScript not mutation-testable.
 - Multi-select (resize multiple overlays at once)
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 20 — 2026-04-02
+
+**Scope:** Add region list, auto-segment button, extract features button,
+clear-all button, and region count badge to the controls panel. Complete
+the segmentation workflow within the viewer.
+
+**Entry state:** Session 19 complete. Overlays can be drawn, resized,
+moved, and deleted. Controls panel has display mode toggle, preprocessing
+sliders, Apply/Reset/Crop/Revert buttons. 117 tests (vitrine-types),
+68 tests (vitrine-server).
+
+**Exit state:** Controls panel now includes:
+- Scrollable region list showing all segmentation/auto-segment Rect overlays
+- Region count badge in the "Regions" section heading
+- Click region → selects overlay, navigates viewer to it with 20% padding + highlight flash
+- Delete button on each region list item
+- Auto-segment button sends AutoSegmentRequested event, shows loading state
+- Extract Features button sends ExtractFeaturesRequested event, shows loading state
+- ExtractionComplete command clears loading state, shows success/error message (auto-hides 5s)
+- Clear All removes all segmentation overlays and sends AllRegionsCleared event
+- Region list updates in real-time (add/delete/resize/move/select)
+- basic_viewer.rs handles all 3 new events with simulated responses
+- 125 tests (vitrine-types, +8 new), 68 tests (vitrine-server). No regressions.
+
+### Decisions
+
+1. **Region list filters by group.** Only overlays with group "segmentation"
+   or "auto-segment" appear in the region list. Other overlays (test,
+   comparison, programmatic) are excluded. This keeps the list focused
+   on the segmentation workflow.
+
+2. **AllRegionsCleared as single batch event.** Instead of sending N
+   individual OverlayDeleted events, Clear All sends one AllRegionsCleared.
+   Simpler for the host app to handle and avoids N database operations.
+
+3. **Auto-segment loading state reset.** The auto-segment button's loading
+   state clears when AddOverlays arrives with group "auto-segment". This
+   requires the host app to use this group name — documented as a contract.
+
+4. **selectAndNavigateToOverlay coordinates three actions.** Selecting a
+   region in the list does: (1) set _selectedOverlayId, (2) fitBounds with
+   20% padding, (3) brief highlight flash (400ms). This is intentional
+   coordination — splitting would create a conjoined-method anti-pattern.
+
+5. **Extract result auto-hides after 5 seconds.** The success/error message
+   shown after ExtractionComplete disappears automatically to avoid stale
+   UI state. The user can trigger another extraction at any time.
+
+6. **rebuildRegionList called from every mutation point.** Rather than
+   event-based updates, the list is fully rebuilt after any overlay mutation.
+   This is simpler and more robust than incremental updates, and the list
+   is small (typically <50 items).
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — 3 new ViewerEvent variants
+  (AutoSegmentRequested, ExtractFeaturesRequested, AllRegionsCleared),
+  1 new ViewerCommand variant (ExtractionComplete { success, message }),
+  8 new serialization tests
+- `assets/viewer.html` — region list section, auto-segment/clear-all/extract
+  buttons, extraction result display, region count badge
+- `assets/viewer.css` — region list, region items, delete buttons, count
+  badge, extract result, segmentation button styles
+- `assets/bridge.js` — region list management (isSegmentationOverlay,
+  getSegmentationOverlays, rebuildRegionList, createRegionListItem,
+  updateRegionCountBadge), navigation (selectAndNavigateToOverlay),
+  segmentation actions (clearAllSegmentationRegions, setupSegmentationControls,
+  handleExtractionComplete, resetAutoSegmentButton), ExtractionComplete
+  command handler, rebuildRegionList hooks in 10+ overlay mutation points
+- `crates/vitrine/examples/basic_viewer.rs` — handles AutoSegmentRequested
+  (sends 3 test overlays), ExtractFeaturesRequested (sends ExtractionComplete),
+  AllRegionsCleared (logs). Import ViewerEvent.
+- `REFACTOR-EVIDENCE.md` — Session 20 three-pass evidence
+- `process/SESSION-020.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are enum variants with serde
+derives (tested by round-trip). JavaScript not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (4 new variants), `assets/bridge.js` (all new functions),
+  `assets/viewer.html` (new DOM structure), `assets/viewer.css` (styles),
+  `crates/vitrine/examples/basic_viewer.rs` (event handling)
+- All 13 Red Flags checked. No violations found.
+- RF1 (Shallow Module): New variants are vocabulary additions on deep
+  enums (ADR-001). New functions add genuine behavior.
+- RF7 (Hard to Describe): selectAndNavigateToOverlay has "and" but this
+  is intentional coordination, not multiple responsibilities.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 20 new names reviewed (AutoSegmentRequested, ExtractFeaturesRequested,
+  AllRegionsCleared, ExtractionComplete, isSegmentationOverlay,
+  getSegmentationOverlays, rebuildRegionList, createRegionListItem,
+  updateRegionCountBadge, selectAndNavigateToOverlay,
+  clearAllSegmentationRegions, setupSegmentationControls,
+  handleExtractionComplete, resetAutoSegmentButton, _autoSegmentPending,
+  _extractPending, simulate_auto_segment, simulate_extract_features,
+  region-list, region-count-badge)
+- All pass misunderstanding test. No banned words.
+
+### Docs Review
+
+- All new Rust pub items have doc comments. RUSTDOCFLAGS="-D missing_docs"
+  passes for vitrine-types and vitrine-server.
+- All new JS functions have JSDoc with @param and @returns.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, draw regions, verify region list populates, click
+  list items to navigate, click Auto-segment/Extract/Clear All, verify
+  loading states and result messages
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
 - Region list in controls panel (Session 20)

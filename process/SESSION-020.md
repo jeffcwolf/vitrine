@@ -39,3 +39,14 @@ REFACTOR  Pass 2 (ARC names): misunderstanding test on 20 new names — all pass
           No banned words.
 REFACTOR  Pass 3 (ARC expression): no restating comments, guard clauses used,
           max nesting 2, decision comments present.
+GATE  cargo test -p vitrine-types — PASS (125 tests)
+GATE  cargo test -p vitrine-server — PASS (68 tests)
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc -p vitrine-types -p vitrine-server --no-deps — PASS
+GATE  livery/bin/refactor-check — PASS
+GATE  livery/bin/lint-rules — FAIL (doc check runs workspace-wide, blocked by
+      missing webkit2gtk; vitrine-types and vitrine-server pass individually)
+GATE  livery/bin/commit-check — WARN (30% of commits have issues, all from
+      prior sessions, this session's commits are clean)
+DEFER  scripts/validate.sh full run — requires webkit2gtk (user runs on macOS)
