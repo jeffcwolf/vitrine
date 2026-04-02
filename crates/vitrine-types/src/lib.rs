@@ -19,8 +19,9 @@ pub struct ViewerId(pub u64);
 
 /// Configuration for creating a new viewer window.
 ///
-/// Controls the initial window dimensions, developer tools visibility,
-/// and PDF rasterization quality. Passed to `ViewerManager::open()`.
+/// Controls the initial window dimensions, position, developer tools
+/// visibility, and PDF rasterization quality. Passed to
+/// `ViewerManager::open()`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewerConfig {
     /// Window title shown in the title bar.
@@ -29,6 +30,20 @@ pub struct ViewerConfig {
     pub width: u32,
     /// Initial window height in logical pixels.
     pub height: u32,
+    /// Initial X position of the window's top-left corner in screen coordinates.
+    ///
+    /// `None` uses the OS default position (e.g., centered on macOS).
+    /// On macOS, screen coordinates use Cocoa's bottom-left origin — the
+    /// consuming application is responsible for providing coordinates in the
+    /// correct system.
+    pub x: Option<i32>,
+    /// Initial Y position of the window's top-left corner in screen coordinates.
+    ///
+    /// `None` uses the OS default position (e.g., centered on macOS).
+    /// On macOS, screen coordinates use Cocoa's bottom-left origin — the
+    /// consuming application is responsible for providing coordinates in the
+    /// correct system.
+    pub y: Option<i32>,
     /// Whether to open browser developer tools on launch.
     pub dev_tools: bool,
     /// DPI used when rasterizing PDF pages to images (applies to `PdfMode::Rasterized`).
@@ -41,6 +56,8 @@ impl Default for ViewerConfig {
             title: String::from("Vitrine Viewer"),
             width: 1024,
             height: 768,
+            x: None,
+            y: None,
             dev_tools: false,
             pdf_rasterize_dpi: 300,
         }
@@ -503,6 +520,8 @@ mod tests {
             title: "Test Window".into(),
             width: 800,
             height: 600,
+            x: None,
+            y: None,
             dev_tools: true,
             pdf_rasterize_dpi: 150,
         };
@@ -526,6 +545,39 @@ mod tests {
         assert!(config.height > 0, "default height should be positive");
         assert!(!config.dev_tools, "dev_tools should default to false");
         assert!(config.pdf_rasterize_dpi > 0, "DPI should be positive");
+    }
+
+    #[test]
+    fn config_default_has_no_position() {
+        let config = ViewerConfig::default();
+        assert_eq!(config.x, None, "x should default to None");
+        assert_eq!(config.y, None, "y should default to None");
+    }
+
+    #[test]
+    fn config_with_position_serializes_correctly() {
+        let config = ViewerConfig {
+            x: Some(100),
+            y: Some(200),
+            ..ViewerConfig::default()
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: ViewerConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.x, Some(100), "x should round-trip as Some(100)");
+        assert_eq!(back.y, Some(200), "y should round-trip as Some(200)");
+    }
+
+    #[test]
+    fn config_without_position_serializes_correctly() {
+        let config = ViewerConfig {
+            x: None,
+            y: None,
+            ..ViewerConfig::default()
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: ViewerConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.x, None, "x should round-trip as None");
+        assert_eq!(back.y, None, "y should round-trip as None");
     }
 
     // --- ImageSource ---

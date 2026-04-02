@@ -45,11 +45,16 @@ mod macos {
     }
 
     impl NativeWindow {
-        /// Create a native macOS `NSWindow` with the given title and dimensions.
+        /// Create a native macOS `NSWindow` with the given title, dimensions,
+        /// and optional position.
         ///
         /// The window is titled, closable, resizable, and miniaturizable. It is
         /// shown immediately via `makeKeyAndOrderFront`. No `NSApplication` or
         /// event loop is created — one must already be running (Iced provides this).
+        ///
+        /// When both `x` and `y` are `Some`, the window is placed at those
+        /// screen coordinates (Cocoa bottom-left origin) via `setFrameOrigin`.
+        /// When either is `None`, the window is centered on screen.
         ///
         /// All Cocoa FFI is contained within this function.
         ///
@@ -57,7 +62,13 @@ mod macos {
         ///
         /// Returns [`WindowError::WebviewCreation`] if window or view creation
         /// fails (nil pointer from Cocoa).
-        pub fn new(title: &str, width: u32, height: u32) -> Result<Self, WindowError> {
+        pub fn new(
+            title: &str,
+            width: u32,
+            height: u32,
+            x: Option<i32>,
+            y: Option<i32>,
+        ) -> Result<Self, WindowError> {
             // SAFETY: All Cocoa FFI calls are unsafe because they cross the
             // Objective-C runtime boundary. Each call is individually justified:
             // - NSWindow::alloc/init: standard Cocoa allocation pattern
@@ -91,7 +102,18 @@ mod macos {
 
                 let ns_title = NSString::alloc(nil).init_str(title);
                 ns_window.setTitle_(ns_title);
-                ns_window.center();
+
+                // Position the window: explicit coordinates or OS default (center).
+                match (x, y) {
+                    (Some(px), Some(py)) => {
+                        let origin = NSPoint::new(f64::from(px), f64::from(py));
+                        ns_window.setFrameOrigin_(origin);
+                    }
+                    _ => {
+                        ns_window.center();
+                    }
+                }
+
                 ns_window.makeKeyAndOrderFront_(nil);
 
                 let ns_view: id = ns_window.contentView();
@@ -158,6 +180,8 @@ pub use macos::NativeWindow;
 ///
 /// On macOS, creates an `NSWindow` via the `cocoa` crate. The window is
 /// shown immediately and participates in the host application's event loop.
+/// When both `x` and `y` are `Some`, the window is positioned at those
+/// screen coordinates; otherwise it is centered.
 ///
 /// On other platforms, returns an error — native window creation for Windows
 /// and Linux is deferred to Session 13.
@@ -171,8 +195,10 @@ pub fn create_native_window(
     title: &str,
     width: u32,
     height: u32,
+    x: Option<i32>,
+    y: Option<i32>,
 ) -> Result<NativeWindow, WindowError> {
-    NativeWindow::new(title, width, height)
+    NativeWindow::new(title, width, height, x, y)
 }
 
 // ---------------------------------------------------------------------------
@@ -219,6 +245,8 @@ pub fn create_native_window(
     _title: &str,
     _width: u32,
     _height: u32,
+    _x: Option<i32>,
+    _y: Option<i32>,
 ) -> Result<NativeWindow, WindowError> {
     Err(WindowError::WebviewCreation(
         "Native window creation is not yet implemented for this platform. \
@@ -241,7 +269,7 @@ mod tests {
         // with a clear message directing users to Session 13.
         #[cfg(not(target_os = "macos"))]
         {
-            let result = create_native_window("Test", 800, 600);
+            let result = create_native_window("Test", 800, 600, None, None);
             match result {
                 Err(WindowError::WebviewCreation(msg)) => {
                     assert!(

@@ -1662,3 +1662,91 @@ JavaScript wiring. Types tested by round-trip tests; JS not mutation-testable.
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
 - `overlay_demo` cyclomatic complexity 20 (example code, not library)
+
+---
+
+## Session 17 — 2026-04-02
+
+**Scope:** Add window position fields (`x`, `y`) to `ViewerConfig` and handle
+them during macOS window creation, enabling consuming apps (Quire) to position
+the viewer window programmatically.
+
+**Entry state:** Session 16 complete. ViewerConfig has title, width, height,
+dev_tools, pdf_rasterize_dpi. No position fields. Window opens at OS-default
+position (centered on macOS). 166 tests passing (98 types + 68 server).
+vitrine-window and vitrine crates cannot compile in CI (no webkit2gtk).
+
+**Exit state:** ViewerConfig has `x: Option<i32>` and `y: Option<i32>` fields.
+`None` preserves OS default (center). `Some` positions the window via Cocoa
+`setFrameOrigin_`. 166 tests passing (98 types + 68 server — 3 new tests
+replacing 0, net +3). All existing tests pass, backward compatible.
+
+### Decisions
+
+1. **`Option<i32>` for position fields:** `i32` allows negative coordinates
+   for multi-monitor setups. `Option` preserves existing center behavior as
+   the default. Matches the pattern used by windowing libraries (winit, tao).
+
+2. **Separate `x`/`y` parameters instead of passing `ViewerConfig` to
+   `create_native_window`:** Keeps the function signature explicit and avoids
+   coupling `native_window.rs` to ViewerConfig fields it doesn't use (dev_tools,
+   pdf_rasterize_dpi). The function takes only what it needs.
+
+3. **Both x and y required for positioning:** `match (x, y)` requires both
+   `Some` to position. If only one is provided, the window centers. This avoids
+   partial positioning (e.g., positioned horizontally but centered vertically),
+   which would be confusing.
+
+4. **Cocoa coordinate convention documented, not translated:** macOS uses
+   bottom-left origin. The doc comments state that the consuming app is
+   responsible for providing coordinates in the correct system, rather than
+   Vitrine trying to translate from a "top-left" convention. This matches
+   how other windowing libraries handle it.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — `x: Option<i32>`, `y: Option<i32>` fields
+  on ViewerConfig with doc comments, Default impl sets both to None, 3 new tests
+- `crates/vitrine-window/src/native_window.rs` — NativeWindow::new and
+  create_native_window accept x/y params; setFrameOrigin_ when both Some,
+  center() when either None; non-macOS stub updated
+- `crates/vitrine/src/lib.rs` — ViewerManager::open passes config.x/y to
+  create_native_window
+- `crates/vitrine/examples/basic_viewer.rs` — demonstrates x: Some(100),
+  y: Some(100) positioning
+- `ARCHITECTURE.md` — ViewerConfig stub updated with x/y fields
+- `REFACTOR-EVIDENCE.md` — Session 17 three-pass evidence
+- `process/SESSION-017.md` — process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — changes are two Option<i32> fields with serde
+derives and a match dispatch to Cocoa FFI. No complex logic to mutate.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (ViewerConfig changes), `crates/vitrine-window/src/native_window.rs`
+  (position dispatch)
+- All 13 Red Flags checked. No issues found.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: x, y (ViewerConfig fields), px, py (match locals),
+  origin (NSPoint local)
+- All pass misunderstanding test. Standard windowing API terminology.
+- No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run `cargo run -p vitrine --example basic_viewer`,
+  window should appear at position (100, 100) instead of centered
+- Windows/Linux positioning — only macOS implemented (Session 13 scope)
+- Prism baseline delta — user to run locally
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)

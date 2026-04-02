@@ -40,6 +40,8 @@ pub struct ViewerConfig {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
     pub dev_tools: bool,
     pub pdf_rasterize_dpi: u32,
 }
