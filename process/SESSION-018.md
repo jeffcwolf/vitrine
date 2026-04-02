@@ -45,3 +45,13 @@ REFACTOR  Pass 2 (ARC names) — misunderstanding test on 18 new names, all pass
           Naming consistent with existing patterns (MetadataPanelToggled → ControlsPanelToggled).
 REFACTOR  Pass 3 (ARC expression) — no restating comments, guard clauses present,
           each function does one thing. Brightness mapping documented as decision comment.
+GATE  cargo test -p vitrine-types -p vitrine-server — PASS (114 types + 0 server)
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc -p vitrine-types -p vitrine-server — PASS
+GATE  livery/bin/lint-rules — FAIL (Check 4 only, known: cargo doc --no-deps
+      tries full workspace, fails without webkit2gtk. Same as Sessions 16–17.)
+GATE  livery/bin/refactor-check — PASS
+GATE  scripts/validate.sh — FAIL (known: cannot compile vitrine-window/vitrine
+      without webkit2gtk in CI. Same as Sessions 16–17.)
+DEFER  Full validate.sh run — requires webkit2gtk (user runs on macOS)

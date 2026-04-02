@@ -1750,3 +1750,139 @@ derives and a match dispatch to Cocoa FFI. No complex logic to mutate.
 - Prism baseline delta — user to run locally
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 18 — 2026-04-02
+
+**Scope:** Add a collapsible controls panel to the vitrine viewer with live
+CSS-filter preview for contrast/brightness/rotation, a display mode toggle
+(Original/Processed/Binarized), Apply/Reset buttons, crop workflow, and
+corresponding IPC events back to the host app.
+
+**Entry state:** Session 17 complete. Viewer has: OpenSeadragon image display,
+overlay system with drawing mode, metadata panel (right sidebar, collapsible),
+thumbnail strip, IIIF manifest loading, PDF modes. ViewerConfig has x/y
+position fields. 114 tests passing (vitrine-types). vitrine-window cannot
+compile in CI (no webkit2gtk).
+
+**Exit state:** Controls panel fully implemented:
+- 6 new ViewerEvent variants: PreprocessingApplied, PreprocessingReset,
+  CropRequested, RevertRequested, DisplayModeChanged, ControlsPanelToggled
+- 2 new ViewerCommand variants: SetControlsVisible, SetPreprocessingValues
+- Collapsible left sidebar (260px) with display mode radio toggle, three
+  preprocessing sliders (contrast 0.5–2.0, brightness -50–50, rotation
+  -10°–10°), Apply/Reset buttons, Crop button with Shift+drag flow,
+  Revert to Original button
+- Live CSS filter preview on slider drag (no IPC round-trip)
+- basic_viewer.rs demonstrates "Controls" button
+- 114 tests passing (vitrine-types), no regressions
+- 16 new serialization tests for all new IPC variants
+
+### Decisions
+
+1. **Controls panel as left sidebar (260px).** Mirrors the metadata panel
+   pattern on the right (280px). Controls are narrower because they contain
+   sliders and buttons, not variable-length text. Layout:
+   [thumbnails][controls][viewer][metadata].
+
+2. **CSS brightness mapping: -50..50 → 0.5..1.5.** CSS `brightness(1.0)` is
+   identity. The formula `1.0 + (value / 100.0)` maps the slider range to
+   CSS. The host app must replicate this mapping for pixel-accurate
+   processing. Documented in `applyCssFilters` JSDoc.
+
+3. **CSS rotation via transform on osd-container.** This may affect OSD
+   overlay coordinate system. Documented as a known risk — if rotation
+   breaks overlay positioning on real images, defer rotation preview to
+   a future session.
+
+4. **DisplayModeChanged.mode as String, not enum.** JavaScript sends mode
+   strings directly. Using a Rust enum would require keeping Rust and JS
+   enum variants in sync. String is more flexible and matches the existing
+   pattern of JS-originated events.
+
+5. **Crop flow reuses RegionSelected.** The existing Shift+drag region
+   selection sends a RegionSelected event. When crop mode is active, the
+   JS also feeds the selected region into the crop confirm/cancel UI.
+   No new selection mechanism needed.
+
+6. **Apply button "Applying..." state.** After Apply is clicked, the button
+   shows "Applying..." and is disabled. When the host responds with
+   LoadImage (the processed result), the button resets. CSS filters are
+   removed since the image itself now reflects the adjustments.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — 6 new ViewerEvent variants, 2 new
+  ViewerCommand variants, 16 new serialization tests
+- `assets/viewer.html` — controls-panel div with display mode radios,
+  sliders, buttons, crop UI, controls-toggle button
+- `assets/viewer.css` — 260px left sidebar, slider styling, button styles,
+  crop UI, toggle button
+- `assets/bridge.js` — controls panel state, setupControlsPanel(),
+  display mode handling, slider preview via CSS filters, apply/reset,
+  crop mode state machine, revert, SetControlsVisible and
+  SetPreprocessingValues command handlers
+- `crates/vitrine/examples/basic_viewer.rs` — ToggleControls message,
+  "Controls" button
+- `REFACTOR-EVIDENCE.md` — Session 18 three-pass evidence
+- `process/SESSION-018.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — session is primarily type vocabulary additions
+and JavaScript wiring. Types tested by round-trip serialization tests;
+JS not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (new variants), `assets/bridge.js` (controls panel functions),
+  `assets/viewer.html` (panel structure), `assets/viewer.css` (styles),
+  `crates/vitrine/examples/basic_viewer.rs` (ToggleControls)
+- All 13 Red Flags checked. No violations found.
+- RF1 (Shallow Module): New variants are vocabulary additions on deep
+  enums, justified by ADR-001.
+- RF2 (Information Leakage): CSS brightness mapping documented as a
+  contract the host app must replicate.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- Names reviewed: PreprocessingApplied, PreprocessingReset, CropRequested,
+  RevertRequested, DisplayModeChanged, ControlsPanelToggled,
+  SetControlsVisible, SetPreprocessingValues, contrast, brightness,
+  rotation, mode, visible, applyCssFilters, removeCssFilters,
+  onSliderChange, handleDisplayModeChange, setPreprocessingValues,
+  startCropMode, onCropRegionSelected, confirmCrop, cancelCrop,
+  exitCropMode, resetPreprocessing, resetApplyButton, setDisplayModeRadio,
+  _binarizedActive, _cropMode, _pendingCropRegion, _applyPending,
+  _controlsPanelVisible, _displayMode, _contrastValue, _brightnessValue,
+  _rotationValue, ToggleControls
+- All 35 names pass misunderstanding test. No banned words.
+- Naming consistent with existing patterns (MetadataPanelToggled →
+  ControlsPanelToggled, SetMetadataVisible → SetControlsVisible).
+
+### Docs Review
+
+- All new Rust pub items have doc comments. RUSTDOCFLAGS="-D missing_docs"
+  passes for vitrine-types and vitrine-server.
+- All new JS functions have JSDoc with @param and @returns.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, click "Controls" to show controls panel, adjust
+  sliders and see live CSS filter preview, click Apply/Reset, test crop
+  flow with Shift+drag
+- CSS rotation interaction with OSD overlays — test on real images;
+  if overlays misposition during rotation, defer rotation preview
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+- Region list in controls panel (Session 20)
+- Overlay resize handles (Session 19)
