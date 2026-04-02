@@ -256,6 +256,47 @@ function registerTileSource(params) {
 }
 
 // ---------------------------------------------------------------------------
+// File registry for arbitrary-path serving
+// ---------------------------------------------------------------------------
+
+/**
+ * Check whether a path is absolute (Unix or Windows).
+ * @param {string} p - File path to check.
+ * @returns {boolean} True if the path is absolute.
+ */
+function isAbsolutePath(p) {
+    if (!p || p.length === 0) return false;
+    if (p.charAt(0) === "/") return true;
+    if (p.length >= 3 && p.charAt(1) === ":" &&
+        (p.charAt(2) === "/" || p.charAt(2) === "\\")) return true;
+    return false;
+}
+
+/**
+ * Register a file path with the server for serving via `/file/{token}`.
+ * @param {string} filePath - Absolute filesystem path to register.
+ * @returns {Promise<string>} The opaque token for retrieving the file.
+ */
+function registerFileForServing(filePath) {
+    return fetch("/files/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: filePath })
+    })
+    .then(function (response) {
+        if (!response.ok) {
+            return response.text().then(function (text) {
+                throw new Error("File registration failed (" + response.status + "): " + text);
+            });
+        }
+        return response.json();
+    })
+    .then(function (data) {
+        return data.token;
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Coordinate conversion (ADR-004)
 //
 // Normalized (0.0-1.0) uses independent axes: x spans image width, y spans
@@ -1507,13 +1548,31 @@ function loadImage(command) {
             break;
 
         case "LocalDirect":
-            viewer.open({
-                type: "image",
-                url: "/raw/" + encodeURIComponent(
-                    source.file_path.split("/").pop().split("\\").pop()
-                )
-            });
-            if (statusEl) statusEl.textContent = "Image: loading...";
+            if (isAbsolutePath(source.file_path)) {
+                if (statusEl) statusEl.textContent = "Image: registering...";
+                registerFileForServing(source.file_path)
+                    .then(function (token) {
+                        viewer.open({
+                            type: "image",
+                            url: "/file/" + token
+                        });
+                        if (statusEl) statusEl.textContent = "Image: loading...";
+                    })
+                    .catch(function (err) {
+                        sendEvent({
+                            type: "Error",
+                            message: "Failed to register file: " + err.message
+                        });
+                    });
+            } else {
+                viewer.open({
+                    type: "image",
+                    url: "/raw/" + encodeURIComponent(
+                        source.file_path.split("/").pop().split("\\").pop()
+                    )
+                });
+                if (statusEl) statusEl.textContent = "Image: loading...";
+            }
             break;
 
         case "LocalTiled":

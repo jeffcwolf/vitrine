@@ -11,9 +11,9 @@
 pub mod iiif;
 pub mod pdf;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -454,6 +454,19 @@ struct AppState {
     image_directory: PathBuf,
     /// IIIF tile registry, source cache, and disk cache config.
     tile_registry: Arc<iiif::TileRegistry>,
+    /// File registry mapping opaque tokens to absolute filesystem paths.
+    ///
+    /// Allows serving files from arbitrary locations without copying them
+    /// into `image_directory`. Tokens are 16-char hex SHA-256 prefixes of
+    /// the canonical path. The registry is session-scoped (in-memory only).
+    ///
+    /// # Security
+    ///
+    /// This registry accepts any absolute path. This is safe because the
+    /// server binds only to 127.0.0.1 (ADR-007) and is used by a desktop
+    /// application where the user controls both the registering app and
+    /// the viewer. Registration is in-memory only — no persistence.
+    file_registry: Arc<Mutex<HashMap<String, PathBuf>>>,
 }
 
 /// Request body for `POST /iiif/register`.
@@ -511,6 +524,104 @@ async fn iiif_register(
     };
 
     axum::Json(RegisterResponse { identifier }).into_response()
+}
+
+/// Request body for `POST /files/register`.
+#[derive(serde::Deserialize)]
+struct RegisterFileRequest {
+    /// Absolute filesystem path to register for serving.
+    path: String,
+}
+
+/// Response body for `POST /files/register`.
+#[derive(serde::Serialize)]
+struct RegisterFileResponse {
+    /// Opaque 16-char hex token for retrieving the file via `GET /file/{token}`.
+    token: String,
+}
+
+/// Handler for `POST /files/register`.
+///
+/// Registers an absolute filesystem path and returns an opaque token that
+/// can be used with `GET /file/{token}` to retrieve the file. The path is
+/// canonicalized at registration time; the token is a 16-char hex SHA-256
+/// prefix of the canonical path. Registering the same path twice returns
+/// the same token (idempotent).
+///
+/// # Security
+///
+/// Accepts any absolute path. Safe because the server is localhost-only
+/// (ADR-007) and serves a desktop application where the user controls
+/// both sides. See `AppState::file_registry` doc comment.
+async fn register_file(
+    State(state): State<AppState>,
+    axum::Json(body): axum::Json<RegisterFileRequest>,
+) -> impl IntoResponse {
+    if body.path.is_empty() {
+        return (StatusCode::BAD_REQUEST, "path must not be empty").into_response();
+    }
+
+    let path = std::path::Path::new(&body.path);
+    let canonical = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (StatusCode::NOT_FOUND, "file not found").into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("canonicalization failed: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let token = iiif::compute_identifier(&canonical.to_string_lossy());
+    let mut registry = state
+        .file_registry
+        .lock()
+        .expect("file_registry lock poisoned"); // SAFETY: lock poisoning indicates a panic in another thread — unrecoverable
+    registry.insert(token.clone(), canonical);
+
+    axum::Json(RegisterFileResponse { token }).into_response()
+}
+
+/// Handler for `GET /file/{token}`.
+///
+/// Looks up a token in the file registry and serves the registered file
+/// with the correct MIME type. Returns 404 if the token is unknown.
+async fn serve_registered_file(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> impl IntoResponse {
+    let file_path = {
+        let registry = state
+            .file_registry
+            .lock()
+            .expect("file_registry lock poisoned"); // SAFETY: lock poisoning indicates a panic in another thread — unrecoverable
+        registry.get(&token).cloned()
+    };
+
+    let file_path = match file_path {
+        Some(p) => p,
+        None => return (StatusCode::NOT_FOUND, "unknown token").into_response(),
+    };
+
+    match tokio::fs::read(&file_path).await {
+        Ok(contents) => {
+            let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let content_type = mime_for_extension(ext);
+            let mut response = (StatusCode::OK, contents).into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            response
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (StatusCode::NOT_FOUND, "registered file no longer exists").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "read error").into_response(),
+    }
 }
 
 /// Handler for `GET /iiif/{identifier}/info.json`.
@@ -703,6 +814,7 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
     let state = AppState {
         image_directory: config.image_directory,
         tile_registry,
+        file_registry: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let app = axum::Router::new()
@@ -714,6 +826,8 @@ pub async fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
             "/pdf/{filename}/page/{page_number}",
             axum::routing::get(serve_pdf_page),
         )
+        .route("/files/register", axum::routing::post(register_file))
+        .route("/file/{token}", axum::routing::get(serve_registered_file))
         .route("/iiif/register", axum::routing::post(iiif_register))
         .route(
             "/iiif/{identifier}/info.json",
@@ -1577,6 +1691,210 @@ startxref
             .send()
             .await
             .expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    // --- File registry tests ---
+
+    #[tokio::test]
+    async fn register_file_returns_token() {
+        let test_dir = create_test_image_dir();
+        let test_file = test_dir.path().join("test.jpg");
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/files/register", handle.port());
+
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({ "path": test_file.to_str().unwrap() }))
+            .send()
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let json: serde_json::Value = response.json().await.expect("body should be JSON");
+        let token = json["token"].as_str().expect("should have token");
+        assert_eq!(token.len(), 16, "token should be 16 hex chars");
+        assert!(
+            token.chars().all(|c| c.is_ascii_hexdigit()),
+            "token should contain only hex digits, got: {token}"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn register_same_file_returns_same_token() {
+        let test_dir = create_test_image_dir();
+        let test_file = test_dir.path().join("test.jpg");
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/files/register", handle.port());
+        let body = serde_json::json!({ "path": test_file.to_str().unwrap() });
+
+        let resp1 = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .expect("request should succeed");
+        let json1: serde_json::Value = resp1.json().await.expect("body should be JSON");
+
+        let resp2 = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .expect("request should succeed");
+        let json2: serde_json::Value = resp2.json().await.expect("body should be JSON");
+
+        assert_eq!(
+            json1["token"], json2["token"],
+            "same file should produce same token"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn register_missing_file_returns_404() {
+        let test_dir = create_test_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/files/register", handle.port());
+
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({ "path": "/nonexistent/image.png" }))
+            .send()
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 404);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn register_empty_path_returns_400() {
+        let test_dir = create_test_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/files/register", handle.port());
+
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({ "path": "" }))
+            .send()
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 400);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn serve_registered_file_returns_content() {
+        let test_dir = create_test_image_dir();
+        let test_file = test_dir.path().join("test.jpg");
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register the file.
+        let reg_url = format!("http://127.0.0.1:{}/files/register", handle.port());
+        let reg_resp = client
+            .post(&reg_url)
+            .json(&serde_json::json!({ "path": test_file.to_str().unwrap() }))
+            .send()
+            .await
+            .expect("request should succeed");
+        let reg_json: serde_json::Value = reg_resp.json().await.expect("body should be JSON");
+        let token = reg_json["token"].as_str().expect("should have token");
+
+        // Serve via token.
+        let file_url = format!("http://127.0.0.1:{}/file/{}", handle.port(), token);
+        let response = reqwest::get(&file_url)
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        let body = response.bytes().await.expect("body should be bytes");
+        assert_eq!(
+            &body[..],
+            &[0xFF, 0xD8, 0xFF, 0xD9],
+            "should serve the original file content"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn serve_registered_file_correct_mime() {
+        let test_dir = create_test_image_dir();
+        let test_file = test_dir.path().join("test.png");
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+        let client = reqwest::Client::new();
+
+        // Register the PNG file.
+        let reg_url = format!("http://127.0.0.1:{}/files/register", handle.port());
+        let reg_resp = client
+            .post(&reg_url)
+            .json(&serde_json::json!({ "path": test_file.to_str().unwrap() }))
+            .send()
+            .await
+            .expect("request should succeed");
+        let reg_json: serde_json::Value = reg_resp.json().await.expect("body should be JSON");
+        let token = reg_json["token"].as_str().expect("should have token");
+
+        // Serve via token — should have image/png content type.
+        let file_url = format!("http://127.0.0.1:{}/file/{}", handle.port(), token);
+        let response = reqwest::get(&file_url)
+            .await
+            .expect("request should succeed");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/png",
+            "PNG file should be served with image/png content type"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn serve_unknown_token_returns_404() {
+        let test_dir = create_test_image_dir();
+        let config = ServerConfig {
+            image_directory: test_dir.path().to_path_buf(),
+            cache_dir: None,
+        };
+        let handle = start(config).await.expect("server should start");
+
+        let url = format!("http://127.0.0.1:{}/file/abcdef1234567890", handle.port());
+        let response = reqwest::get(&url).await.expect("request should succeed");
         assert_eq!(response.status(), 404);
 
         handle.shutdown().await;

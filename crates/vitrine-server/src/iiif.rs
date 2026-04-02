@@ -186,7 +186,10 @@ impl TileRegistry {
 }
 
 /// Compute a 16-character hex identifier from an input string.
-fn compute_identifier(input: &str) -> String {
+///
+/// Uses the first 8 bytes of the SHA-256 hash, encoded as lowercase hex.
+/// Used by both the tile registry and the file registry.
+pub(crate) fn compute_identifier(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     let hash = hasher.finalize();
