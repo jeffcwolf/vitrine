@@ -148,6 +148,28 @@ var _drawCurrent = null;
 var _selectedOverlayId = null;
 
 // ---------------------------------------------------------------------------
+// Resize/move interaction state
+// ---------------------------------------------------------------------------
+
+/** @type {boolean} Whether a resize drag is in progress. */
+var _isResizing = false;
+
+/** @type {string|null} Which handle is being dragged: "nw","n","ne","e","se","s","sw","w", or null. */
+var _resizeHandle = null;
+
+/** @type {Object|null} The original geometry (shallow copy of region) when resize started. */
+var _resizeOriginalRegion = null;
+
+/** @type {boolean} Whether a move drag is in progress. */
+var _isMoving = false;
+
+/** @type {{x: number, y: number}|null} Normalized position where move drag started. */
+var _moveStartNorm = null;
+
+/** @type {Object|null} The original geometry (shallow copy of region) when move started. */
+var _moveOriginalRegion = null;
+
+// ---------------------------------------------------------------------------
 // Region selection state
 // ---------------------------------------------------------------------------
 
@@ -424,6 +446,18 @@ function redrawOverlays() {
         drawOverlay(ctx, window._overlays[i]);
     }
 
+    // Draw selection indicators and resize handles on selected overlay.
+    if (_selectedOverlayId) {
+        var selectedOverlay = findOverlayById(_selectedOverlayId);
+        if (selectedOverlay) {
+            if (selectedOverlay.geometry && selectedOverlay.geometry.type === "Rect") {
+                drawResizeHandles(ctx, selectedOverlay);
+            } else {
+                drawSelectionBorder(ctx, selectedOverlay);
+            }
+        }
+    }
+
     // Draw active highlights.
     for (var h = 0; h < _highlights.length; h++) {
         drawHighlight(ctx, _highlights[h]);
@@ -580,6 +614,133 @@ function drawSelectionRubberBand(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Resize handle drawing
+// ---------------------------------------------------------------------------
+
+/** @type {number} Size of resize handles in CSS pixels. */
+var HANDLE_SIZE = 8;
+
+/**
+ * Return the 8 resize handle rectangles for a Rect overlay, in canvas pixels.
+ * Each entry has {x, y, w, h, cursor} where x,y is the top-left of the handle square.
+ * @param {Object} region - {x, y, w, h} in normalized coordinates
+ * @returns {Array<{x: number, y: number, w: number, h: number, cursor: string, name: string}>}
+ */
+function getResizeHandles(region) {
+    var topLeft = normalizedToCanvasPixel(region.x, region.y);
+    var bottomRight = normalizedToCanvasPixel(region.x + region.w, region.y + region.h);
+    var midX = (topLeft.x + bottomRight.x) / 2;
+    var midY = (topLeft.y + bottomRight.y) / 2;
+    var half = HANDLE_SIZE / 2;
+
+    return [
+        { x: topLeft.x - half, y: topLeft.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "nw-resize", name: "nw" },
+        { x: midX - half, y: topLeft.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "n-resize", name: "n" },
+        { x: bottomRight.x - half, y: topLeft.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "ne-resize", name: "ne" },
+        { x: bottomRight.x - half, y: midY - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "e-resize", name: "e" },
+        { x: bottomRight.x - half, y: bottomRight.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "se-resize", name: "se" },
+        { x: midX - half, y: bottomRight.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "s-resize", name: "s" },
+        { x: topLeft.x - half, y: bottomRight.y - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "sw-resize", name: "sw" },
+        { x: topLeft.x - half, y: midY - half, w: HANDLE_SIZE, h: HANDLE_SIZE, cursor: "w-resize", name: "w" }
+    ];
+}
+
+/**
+ * Draw 8 resize handles around the selected Rect overlay.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {Object} overlay - The selected overlay object
+ */
+function drawResizeHandles(ctx, overlay) {
+    if (!overlay || !overlay.geometry || overlay.geometry.type !== "Rect") return;
+
+    var handles = getResizeHandles(overlay.geometry.region);
+    ctx.save();
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#333333";
+    ctx.lineWidth = 1;
+    for (var i = 0; i < handles.length; i++) {
+        var h = handles[i];
+        ctx.fillRect(h.x, h.y, h.w, h.h);
+        ctx.strokeRect(h.x, h.y, h.w, h.h);
+    }
+    ctx.restore();
+}
+
+/**
+ * Draw a dashed selection border around a non-Rect overlay (Circle/Polygon).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {Object} overlay - The selected overlay object
+ */
+function drawSelectionBorder(ctx, overlay) {
+    if (!overlay || !overlay.geometry) return;
+    var geom = overlay.geometry;
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 120, 255, 0.8)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+
+    if (geom.type === "Circle") {
+        var center = normalizedToCanvasPixel(geom.cx, geom.cy);
+        var edgePoint = normalizedToCanvasPixel(geom.cx + geom.r, geom.cy);
+        var radiusPx = Math.abs(edgePoint.x - center.x);
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, radiusPx + 4, 0, Math.PI * 2);
+        ctx.stroke();
+    } else if (geom.type === "Polygon") {
+        var pts = geom.points;
+        if (pts && pts.length >= 3) {
+            ctx.beginPath();
+            for (var i = 0; i < pts.length; i++) {
+                var pt = normalizedToCanvasPixel(pts[i][0], pts[i][1]);
+                if (i === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.closePath();
+            ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+/**
+ * Hit-test canvas pixel coordinates against the 8 resize handles of the selected overlay.
+ * @param {number} cx - Canvas pixel x
+ * @param {number} cy - Canvas pixel y
+ * @returns {{name: string, cursor: string}|null} The hit handle, or null.
+ */
+function hitTestResizeHandles(cx, cy) {
+    if (!_selectedOverlayId) return null;
+
+    var overlay = findOverlayById(_selectedOverlayId);
+    if (!overlay || !overlay.geometry || overlay.geometry.type !== "Rect") return null;
+
+    var handles = getResizeHandles(overlay.geometry.region);
+    // Use a slightly larger hit area for easier grabbing.
+    var padding = 3;
+    for (var i = 0; i < handles.length; i++) {
+        var h = handles[i];
+        if (cx >= h.x - padding && cx <= h.x + h.w + padding &&
+            cy >= h.y - padding && cy <= h.y + h.h + padding) {
+            return { name: h.name, cursor: h.cursor };
+        }
+    }
+    return null;
+}
+
+/**
+ * Find an overlay by id.
+ * @param {string} id
+ * @returns {Object|null}
+ */
+function findOverlayById(id) {
+    for (var i = 0; i < window._overlays.length; i++) {
+        if (window._overlays[i].id === id) return window._overlays[i];
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------------------
 // Hit testing
 // ---------------------------------------------------------------------------
 
@@ -680,12 +841,161 @@ function pointInPolygon(px, py, polygon) {
 }
 
 // ---------------------------------------------------------------------------
-// Interaction handlers (click, region selection)
+// Interaction handlers (click, resize, move, region selection, drawing)
 // ---------------------------------------------------------------------------
 
 /**
- * Set up OSD MouseTracker for overlay click detection, region selection,
- * and drawing mode gestures.
+ * Enforce a minimum overlay size of 10x10 canvas pixels.
+ * Converts 10 pixels to normalized coordinates at the current zoom.
+ * @returns {{w: number, h: number}} Minimum dimensions in normalized coordinates.
+ */
+function minimumOverlaySize() {
+    var a = canvasPixelToNormalized(0, 0);
+    var b = canvasPixelToNormalized(10, 10);
+    return { w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+}
+
+/**
+ * Clamp a region to stay within 0.0–1.0 image bounds.
+ * @param {Object} region - {x, y, w, h}
+ * @returns {Object} Clamped region.
+ */
+function clampRegionToBounds(region) {
+    var x = region.x;
+    var y = region.y;
+    var w = region.w;
+    var h = region.h;
+
+    if (x < 0) { x = 0; }
+    if (y < 0) { y = 0; }
+    if (x + w > 1.0) { x = 1.0 - w; }
+    if (y + h > 1.0) { y = 1.0 - h; }
+    // If the overlay is larger than the image, pin to origin.
+    if (x < 0) { x = 0; }
+    if (y < 0) { y = 0; }
+
+    return { x: x, y: y, w: w, h: h };
+}
+
+/**
+ * Apply a resize delta to a region based on which handle is being dragged.
+ * The opposite corner/edge stays fixed. Enforces minimum size.
+ * @param {Object} original - {x, y, w, h} original region before drag.
+ * @param {string} handle - "nw","n","ne","e","se","s","sw","w"
+ * @param {number} normX - Current mouse position in normalized x.
+ * @param {number} normY - Current mouse position in normalized y.
+ * @returns {Object} New {x, y, w, h}.
+ */
+function applyResize(original, handle, normX, normY) {
+    var minSize = minimumOverlaySize();
+    // Fixed edges from the original region.
+    var left = original.x;
+    var top = original.y;
+    var right = original.x + original.w;
+    var bottom = original.y + original.h;
+
+    switch (handle) {
+        case "nw":
+            left = Math.min(normX, right - minSize.w);
+            top = Math.min(normY, bottom - minSize.h);
+            break;
+        case "n":
+            top = Math.min(normY, bottom - minSize.h);
+            break;
+        case "ne":
+            right = Math.max(normX, left + minSize.w);
+            top = Math.min(normY, bottom - minSize.h);
+            break;
+        case "e":
+            right = Math.max(normX, left + minSize.w);
+            break;
+        case "se":
+            right = Math.max(normX, left + minSize.w);
+            bottom = Math.max(normY, top + minSize.h);
+            break;
+        case "s":
+            bottom = Math.max(normY, top + minSize.h);
+            break;
+        case "sw":
+            left = Math.min(normX, right - minSize.w);
+            bottom = Math.max(normY, top + minSize.h);
+            break;
+        case "w":
+            left = Math.min(normX, right - minSize.w);
+            break;
+    }
+
+    return { x: left, y: top, w: right - left, h: bottom - top };
+}
+
+/**
+ * Send an OverlayResized event to the host app.
+ * @param {string} id - Overlay id.
+ * @param {Object} region - {x, y, w, h} in normalized coordinates.
+ */
+function sendOverlayResizedEvent(id, region) {
+    sendEvent({
+        type: "OverlayResized",
+        id: id,
+        geometry: {
+            type: "Rect",
+            region: region
+        }
+    });
+}
+
+/**
+ * Update the cursor style on the OSD container.
+ * @param {string} cursor - CSS cursor value.
+ */
+function setViewerCursor(cursor) {
+    var container = document.getElementById("osd-container");
+    if (container) {
+        container.style.cursor = cursor;
+    }
+}
+
+/**
+ * Determine the appropriate cursor for the current mouse position.
+ * @param {number} cx - Canvas pixel x.
+ * @param {number} cy - Canvas pixel y.
+ * @returns {string} CSS cursor value.
+ */
+function cursorForPosition(cx, cy) {
+    // During active resize/move, the cursor is set by those handlers.
+    if (_isResizing || _isMoving) return null;
+
+    // Check resize handles first.
+    var handle = hitTestResizeHandles(cx, cy);
+    if (handle) return handle.cursor;
+
+    // Check if inside the selected overlay body.
+    if (_selectedOverlayId) {
+        var selected = findOverlayById(_selectedOverlayId);
+        if (selected && selected.geometry && selected.geometry.type === "Rect") {
+            var norm = canvasPixelToNormalized(cx, cy);
+            var r = selected.geometry.region;
+            if (norm.x >= r.x && norm.x <= r.x + r.w &&
+                norm.y >= r.y && norm.y <= r.y + r.h) {
+                return "move";
+            }
+        }
+    }
+
+    if (_drawingMode) return "crosshair";
+    return "default";
+}
+
+/**
+ * Set up OSD MouseTracker for overlay interactions.
+ *
+ * Priority on mousedown:
+ * 1. Handle hit on selected overlay → start resize
+ * 2. Inside selected overlay body → start move
+ * 3. Shift pressed → region selection
+ * 4. Drawing mode active → start drawing
+ * 5. Click on any overlay → select it
+ * 6. Click on empty space → deselect
  */
 function setupInteractionHandlers() {
     var viewer = window.vitrineViewer;
@@ -694,27 +1004,96 @@ function setupInteractionHandlers() {
     new OpenSeadragon.MouseTracker({
         element: viewer.canvas,
         clickHandler: function (event) {
+            // Skip click handling if we just finished a resize or move,
+            // because OSD fires click after release.
+            if (_isResizing || _isMoving) return;
+
             var pos = event.position;
+
+            // If a resize handle was under the click, ignore (handled by press).
+            var handle = hitTestResizeHandles(pos.x, pos.y);
+            if (handle) return;
+
+            // If inside the selected overlay, ignore (handled by press for move).
+            if (_selectedOverlayId) {
+                var selected = findOverlayById(_selectedOverlayId);
+                if (selected && selected.geometry && selected.geometry.type === "Rect") {
+                    var norm = canvasPixelToNormalized(pos.x, pos.y);
+                    var r = selected.geometry.region;
+                    if (norm.x >= r.x && norm.x <= r.x + r.w &&
+                        norm.y >= r.y && norm.y <= r.y + r.h) {
+                        return;
+                    }
+                }
+            }
+
+            // Priority 5: click on any overlay → select it.
             var hit = hitTestOverlays(pos.x, pos.y, true);
             if (hit) {
                 _selectedOverlayId = hit.id;
+                redrawOverlays();
                 sendEvent({
                     type: "OverlayClicked",
                     id: hit.id,
                     data: hit.data || null
                 });
-            } else {
+                return;
+            }
+
+            // Priority 6: click on empty space → deselect.
+            if (_selectedOverlayId) {
                 _selectedOverlayId = null;
+                redrawOverlays();
             }
         },
         pressHandler: function (event) {
-            var isShift = event.originalEvent && event.originalEvent.shiftKey;
+            var pos = event.position;
 
-            // Shift+drag always starts region selection (even in drawing mode).
+            // Priority 1: handle hit on selected overlay → start resize.
+            var handle = hitTestResizeHandles(pos.x, pos.y);
+            if (handle) {
+                var overlay = findOverlayById(_selectedOverlayId);
+                if (overlay && overlay.geometry && overlay.geometry.type === "Rect") {
+                    var region = overlay.geometry.region;
+                    _isResizing = true;
+                    _resizeHandle = handle.name;
+                    _resizeOriginalRegion = { x: region.x, y: region.y, w: region.w, h: region.h };
+                    setViewerCursor(handle.cursor);
+                    if (window._overlayCanvas) {
+                        window._overlayCanvas.style.pointerEvents = "auto";
+                    }
+                    event.preventDefaultAction = true;
+                    return;
+                }
+            }
+
+            // Priority 2: inside selected overlay body → start move.
+            if (_selectedOverlayId) {
+                var moveOverlay = findOverlayById(_selectedOverlayId);
+                if (moveOverlay && moveOverlay.geometry && moveOverlay.geometry.type === "Rect") {
+                    var normPos = canvasPixelToNormalized(pos.x, pos.y);
+                    var mr = moveOverlay.geometry.region;
+                    if (normPos.x >= mr.x && normPos.x <= mr.x + mr.w &&
+                        normPos.y >= mr.y && normPos.y <= mr.y + mr.h) {
+                        _isMoving = true;
+                        _moveStartNorm = { x: normPos.x, y: normPos.y };
+                        _moveOriginalRegion = { x: mr.x, y: mr.y, w: mr.w, h: mr.h };
+                        setViewerCursor("move");
+                        if (window._overlayCanvas) {
+                            window._overlayCanvas.style.pointerEvents = "auto";
+                        }
+                        event.preventDefaultAction = true;
+                        return;
+                    }
+                }
+            }
+
+            // Priority 3: Shift+drag → region selection.
+            var isShift = event.originalEvent && event.originalEvent.shiftKey;
             if (isShift) {
                 _regionSelecting = true;
-                _regionStart = { x: event.position.x, y: event.position.y };
-                _regionCurrent = { x: event.position.x, y: event.position.y };
+                _regionStart = { x: pos.x, y: pos.y };
+                _regionCurrent = { x: pos.x, y: pos.y };
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "auto";
                 }
@@ -722,11 +1101,11 @@ function setupInteractionHandlers() {
                 return;
             }
 
-            // Non-shift press in drawing mode starts a drawing gesture.
+            // Priority 4: drawing mode → start drawing.
             if (_drawingMode) {
                 _isDrawing = true;
-                _drawStart = { x: event.position.x, y: event.position.y };
-                _drawCurrent = { x: event.position.x, y: event.position.y };
+                _drawStart = { x: pos.x, y: pos.y };
+                _drawCurrent = { x: pos.x, y: pos.y };
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "auto";
                 }
@@ -734,21 +1113,100 @@ function setupInteractionHandlers() {
             }
         },
         moveHandler: function (event) {
+            var pos = event.position;
+
+            // Active resize drag.
+            if (_isResizing && _resizeOriginalRegion) {
+                var normPos = canvasPixelToNormalized(pos.x, pos.y);
+                var overlay = findOverlayById(_selectedOverlayId);
+                if (overlay && overlay.geometry && overlay.geometry.type === "Rect") {
+                    var newRegion = applyResize(_resizeOriginalRegion, _resizeHandle, normPos.x, normPos.y);
+                    overlay.geometry.region = newRegion;
+                    redrawOverlays();
+                }
+                return;
+            }
+
+            // Active move drag.
+            if (_isMoving && _moveStartNorm && _moveOriginalRegion) {
+                var moveNorm = canvasPixelToNormalized(pos.x, pos.y);
+                var dx = moveNorm.x - _moveStartNorm.x;
+                var dy = moveNorm.y - _moveStartNorm.y;
+                var moveOverlay = findOverlayById(_selectedOverlayId);
+                if (moveOverlay && moveOverlay.geometry && moveOverlay.geometry.type === "Rect") {
+                    var moved = {
+                        x: _moveOriginalRegion.x + dx,
+                        y: _moveOriginalRegion.y + dy,
+                        w: _moveOriginalRegion.w,
+                        h: _moveOriginalRegion.h
+                    };
+                    moveOverlay.geometry.region = clampRegionToBounds(moved);
+                    redrawOverlays();
+                }
+                return;
+            }
+
+            // Active region selection.
             if (_regionSelecting && _regionStart) {
-                _regionCurrent = { x: event.position.x, y: event.position.y };
+                _regionCurrent = { x: pos.x, y: pos.y };
                 redrawOverlays();
-            } else if (_isDrawing && _drawStart) {
-                _drawCurrent = { x: event.position.x, y: event.position.y };
+                return;
+            }
+
+            // Active drawing.
+            if (_isDrawing && _drawStart) {
+                _drawCurrent = { x: pos.x, y: pos.y };
                 redrawOverlays();
+                return;
+            }
+
+            // No active drag — update cursor based on position.
+            var cursor = cursorForPosition(pos.x, pos.y);
+            if (cursor) {
+                setViewerCursor(cursor);
             }
         },
         releaseHandler: function (event) {
+            var pos = event.position;
+
+            // Finish resize.
+            if (_isResizing && _resizeOriginalRegion) {
+                var overlay = findOverlayById(_selectedOverlayId);
+                if (overlay && overlay.geometry && overlay.geometry.type === "Rect") {
+                    sendOverlayResizedEvent(overlay.id, overlay.geometry.region);
+                }
+                _isResizing = false;
+                _resizeHandle = null;
+                _resizeOriginalRegion = null;
+                if (window._overlayCanvas) {
+                    window._overlayCanvas.style.pointerEvents = "none";
+                }
+                setViewerCursor(cursorForPosition(pos.x, pos.y) || "default");
+                redrawOverlays();
+                return;
+            }
+
+            // Finish move.
+            if (_isMoving && _moveStartNorm) {
+                var moveOverlay = findOverlayById(_selectedOverlayId);
+                if (moveOverlay && moveOverlay.geometry && moveOverlay.geometry.type === "Rect") {
+                    sendOverlayResizedEvent(moveOverlay.id, moveOverlay.geometry.region);
+                }
+                _isMoving = false;
+                _moveStartNorm = null;
+                _moveOriginalRegion = null;
+                if (window._overlayCanvas) {
+                    window._overlayCanvas.style.pointerEvents = "none";
+                }
+                setViewerCursor(cursorForPosition(pos.x, pos.y) || "default");
+                redrawOverlays();
+                return;
+            }
+
             // Region selection release.
             if (_regionSelecting && _regionStart) {
-                var endPos = { x: event.position.x, y: event.position.y };
-
                 var startNorm = canvasPixelToNormalized(_regionStart.x, _regionStart.y);
-                var endNorm = canvasPixelToNormalized(endPos.x, endPos.y);
+                var endNorm = canvasPixelToNormalized(pos.x, pos.y);
 
                 var minX = Math.min(startNorm.x, endNorm.x);
                 var minY = Math.min(startNorm.y, endNorm.y);
@@ -787,8 +1245,7 @@ function setupInteractionHandlers() {
 
             // Drawing mode release.
             if (_isDrawing && _drawStart) {
-                var drawEnd = { x: event.position.x, y: event.position.y };
-                finishDrawing(drawEnd);
+                finishDrawing({ x: pos.x, y: pos.y });
                 if (window._overlayCanvas) {
                     window._overlayCanvas.style.pointerEvents = "none";
                 }

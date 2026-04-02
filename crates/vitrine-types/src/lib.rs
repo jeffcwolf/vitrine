@@ -438,6 +438,13 @@ pub enum ViewerEvent {
         /// The geometry of the drawn overlay in normalized coordinates.
         geometry: OverlayGeometry,
     },
+    /// An overlay was resized or moved by the user in the viewer.
+    OverlayResized {
+        /// The id of the resized overlay.
+        id: String,
+        /// The new geometry after resize or move.
+        geometry: OverlayGeometry,
+    },
     /// An overlay was deleted by the user in the viewer (e.g., via right-click
     /// or keyboard shortcut).
     OverlayDeleted {
@@ -1715,6 +1722,82 @@ mod tests {
                 assert_eq!(id, "annot-99");
             }
             other => panic!("expected OverlayDeleted, got {other:?}"),
+        }
+    }
+
+    // --- OverlayResized ---
+
+    #[test]
+    fn event_overlay_resized_round_trip() {
+        let event = ViewerEvent::OverlayResized {
+            id: "region-42".into(),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.1,
+                    y: 0.2,
+                    w: 0.35,
+                    h: 0.25,
+                },
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::OverlayResized { id, geometry } => {
+                assert_eq!(id, "region-42");
+                match geometry {
+                    OverlayGeometry::Rect { region } => {
+                        assert_eq!(region.x, 0.1);
+                        assert_eq!(region.y, 0.2);
+                        assert_eq!(region.w, 0.35);
+                        assert_eq!(region.h, 0.25);
+                    }
+                    other => panic!("expected Rect geometry, got {other:?}"),
+                }
+            }
+            other => panic!("expected OverlayResized, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_overlay_resized_has_type_tag() {
+        let event = ViewerEvent::OverlayResized {
+            id: "test".into(),
+            geometry: OverlayGeometry::Rect {
+                region: Region {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "OverlayResized",
+            "OverlayResized must have type tag for Rust IPC dispatch"
+        );
+    }
+
+    #[test]
+    fn event_overlay_resized_from_handcrafted_json() {
+        let json = r#"{"type": "OverlayResized", "id": "region-42", "geometry": {"type": "Rect", "region": {"x": 0.1, "y": 0.2, "w": 0.35, "h": 0.25}}}"#;
+        let event: ViewerEvent = serde_json::from_str(json).unwrap();
+        match event {
+            ViewerEvent::OverlayResized { id, geometry } => {
+                assert_eq!(id, "region-42");
+                match geometry {
+                    OverlayGeometry::Rect { region } => {
+                        assert_eq!(region.x, 0.1);
+                        assert_eq!(region.y, 0.2);
+                        assert_eq!(region.w, 0.35);
+                        assert_eq!(region.h, 0.25);
+                    }
+                    other => panic!("expected Rect geometry, got {other:?}"),
+                }
+            }
+            other => panic!("expected OverlayResized, got {other:?}"),
         }
     }
 

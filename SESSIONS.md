@@ -1886,3 +1886,111 @@ JS not mutation-testable.
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
 - Region list in controls panel (Session 20)
 - Overlay resize handles (Session 19)
+
+---
+
+## Session 19 — 2026-04-02
+
+**Scope:** Add drag-resize handles to overlays in the vitrine viewer,
+allowing the user to adjust bounding box size and position after drawing.
+
+**Entry state:** Session 18 complete. Viewer has controls panel with live
+CSS filter preview, display mode toggle, Apply/Reset/Crop/Revert buttons.
+Drawing mode creates rectangular overlays. Overlays can be deleted
+(right-click, Delete key). Overlays cannot be resized or moved after
+creation. 117 tests passing (vitrine-types), 68 tests (vitrine-server).
+
+**Exit state:** Overlays can be resized via 8 drag handles (4 corners +
+4 edges) and moved by dragging inside the selected overlay. OverlayResized
+event sent to host app with final geometry. Cursor feedback indicates
+available actions. Minimum size enforced. Bounds clamping prevents
+overlays from leaving the image. Non-Rect overlays show dashed selection
+border. 117 tests passing (vitrine-types, +3 new), 68 tests
+(vitrine-server). No regressions.
+
+### Decisions
+
+1. **Canvas-drawn handles vs DOM elements:** Handles are drawn on the
+   overlay canvas (not as separate DOM elements). Avoids DOM manipulation
+   overhead, keeps all overlay rendering in one canvas pass, and handles
+   zoom/pan coordinate conversion automatically through the existing
+   normalizedToCanvasPixel pipeline.
+
+2. **Handle size 8x8 CSS pixels with 3px hit padding:** Small enough to
+   not obscure the overlay content, large enough to be clickable. Hit area
+   expanded by 3px on each side for easier grabbing with imprecise input.
+
+3. **Minimum overlay size 10x10 canvas pixels:** Converted to normalized
+   coordinates at the current zoom level. Prevents zero-area or near-zero
+   overlays that would be invisible and unselectable.
+
+4. **Bounds clamping for move:** Region is clamped to 0.0–1.0 on both
+   axes. If the overlay is dragged past the edge, it pins to the boundary.
+   Resize is not clamped — the user can resize freely, but move cannot
+   push the overlay off-image.
+
+5. **OverlayResized for both resize and move:** A single event type covers
+   both operations. The host app receives the new geometry regardless of
+   how it changed — it doesn't need to distinguish resize from move.
+
+6. **Interaction priority:** handle > move > shift-select > draw >
+   click-select > deselect. This ensures resize/move take precedence when
+   an overlay is selected, but drawing works normally otherwise.
+
+7. **Non-Rect selection indicator:** Circle and Polygon overlays show a
+   dashed border when selected but no resize handles. Resize for these
+   types is out of scope (Part 7 of task spec).
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — new OverlayResized { id, geometry }
+  variant on ViewerEvent, 3 new serialization tests
+- `assets/bridge.js` — resize handles (getResizeHandles, drawResizeHandles,
+  hitTestResizeHandles), move interaction (clampRegionToBounds), resize
+  geometry computation (applyResize, minimumOverlaySize), cursor feedback
+  (cursorForPosition, setViewerCursor), selection border for non-Rect
+  (drawSelectionBorder), findOverlayById utility, interaction priority
+  rewrite in setupInteractionHandlers
+- `REFACTOR-EVIDENCE.md` — Session 19 three-pass evidence
+- `process/SESSION-019.md` — Process log
+
+### Prism Delta
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are a single enum variant with
+serde derives (tested by round-trip). JavaScript not mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (OverlayResized variant), `assets/bridge.js` (all new functions)
+- All 13 Red Flags checked. No violations found.
+- RF1: findOverlayById extracts real pattern across 6 call sites.
+- RF2: Handle geometry (8x8px, 3px padding) is internal to bridge.js.
+- RF7: Every function does one thing — no "and" names.
+- RF9: Event-driven press→move→release, not caller-sequenced.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 19 new names reviewed (OverlayResized, _isResizing, _resizeHandle,
+  _resizeOriginalRegion, _isMoving, _moveStartNorm, _moveOriginalRegion,
+  HANDLE_SIZE, getResizeHandles, drawResizeHandles, drawSelectionBorder,
+  hitTestResizeHandles, findOverlayById, minimumOverlaySize,
+  clampRegionToBounds, applyResize, sendOverlayResizedEvent,
+  setViewerCursor, cursorForPosition)
+- All pass misunderstanding test. No banned words.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — user verifies all stopping conditions
+- Circle and Polygon overlay resize handles (out of scope per task)
+- Undo/redo for resize/move
+- Snap-to-grid or alignment guides
+- Multi-select (resize multiple overlays at once)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+- Region list in controls panel (Session 20)

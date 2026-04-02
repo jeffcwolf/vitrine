@@ -1,97 +1,110 @@
-# REFACTOR-EVIDENCE.md — Session 18
+# REFACTOR-EVIDENCE.md — Session 19
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (new ViewerCommand/ViewerEvent
-variants), `assets/bridge.js` (controls panel functions), `assets/viewer.html`
-(panel structure), `assets/viewer.css` (panel styles),
-`crates/vitrine/examples/basic_viewer.rs` (ToggleControls).
+**Examined:** `crates/vitrine-types/src/lib.rs` (OverlayResized variant),
+`assets/bridge.js` (resize handles, move interaction, cursor feedback,
+interaction priority system).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does the controls panel hide?** The entire CSS filter
-  preview system (brightness mapping formula, display mode state machine,
-  crop selection flow) is hidden behind the IPC boundary. The host app
-  sends `SetControlsVisible` and receives `PreprocessingApplied` with
-  values — it never touches CSS, DOM, or slider state.
+- **What complexity does the resize/move system hide?** The entire drag
+  interaction state machine (handle detection, resize geometry computation,
+  move clamping, minimum size enforcement, cursor management) is hidden
+  inside `bridge.js`. The host app receives a single `OverlayResized`
+  event with the final normalized geometry — it never touches canvas
+  pixel coordinates, handle positions, or drag state.
 - **Is each module deeper after this change?** `bridge.js` gained
-  significant hidden complexity (slider→CSS mapping, mode switching
-  logic, crop state machine) behind two new command handlers. The
-  `vitrine-types` additions are vocabulary entries (new variants on
-  existing deep enums) — shallow by design, justified by ADR-001.
+  substantial hidden complexity (8-handle hit testing, resize/move state
+  machines, priority-based interaction dispatch, cursor feedback) behind
+  the existing IPC event channel. The `vitrine-types` addition is a
+  single vocabulary entry (new variant on existing deep enum) — shallow
+  by design, justified by ADR-001.
+- **Were alternatives considered?** Two approaches: (A) handles as
+  separate DOM elements positioned with CSS transforms, (B) handles
+  drawn on the overlay canvas and hit-tested in JavaScript. Chose (B)
+  because it avoids DOM manipulation overhead, keeps all overlay
+  rendering in one canvas pass, and handles zoom/pan coordinate
+  conversion automatically through the existing pipeline.
 - **Any Red Flags?** Checked all 13. No violations:
-  - RF1 (Shallow Module): No new modules created. New JS functions are
-    implementation details called internally.
-  - RF2 (Information Leakage): CSS brightness formula (−50..50 → 0.5..1.5)
-    documented in `applyCssFilters` JSDoc. Host app needs this mapping to
-    replicate accurately — this is a documented contract, not a leak.
-  - RF7 (Hard to Describe): Every function does one thing: `applyCssFilters`
-    applies, `removeCssFilters` removes, `onSliderChange` reacts to slider
-    input. No "and" in any function name.
-  - RF9 (Temporal Decomposition): Crop flow (start → select → confirm) is
-    driven by user actions and events, not by a caller sequence. Each
-    function stands alone and can be called independently.
+  - RF1 (Shallow Module): No new modules created. `findOverlayById` is a
+    utility that saves repeated loop-and-match patterns across 6 call
+    sites (resize, move, click, release handlers). Not shallow — it
+    extracts a real pattern.
+  - RF2 (Information Leakage): The resize handle geometry (8x8px squares,
+    3px hit padding) is an internal detail of `bridge.js`. The Rust side
+    never learns about handles — it only sees final geometry.
+  - RF7 (Hard to Describe): Every new function does one thing:
+    `applyResize` computes new geometry, `clampRegionToBounds` clamps,
+    `minimumOverlaySize` converts pixel threshold, `hitTestResizeHandles`
+    tests handle positions, `getResizeHandles` computes handle geometry,
+    `cursorForPosition` determines cursor, `drawResizeHandles` draws,
+    `drawSelectionBorder` draws non-Rect selection indicator.
+  - RF9 (Temporal Decomposition): The press→move→release cycle is
+    event-driven, not caller-sequenced. Each handler stands alone.
+  - RF13 (Conjoined Methods): No functions require a specific call order.
 
-**Changes made:** None. Structure is clean as-is.
+**Changes made:** None. Structure is clean.
 
 ## Pass 2 — ARC names (surface)
 
-**Examined:** All new names in Rust types and JavaScript functions.
+**Examined:** All new names in Rust types and JavaScript functions/variables.
 
 **Misunderstanding test results:**
 
 | Name | Could someone misunderstand this? | Verdict |
 |---|---|---|
-| `PreprocessingApplied` | "preprocessing" + "applied" clearly means the user confirmed slider adjustments | Pass |
-| `PreprocessingReset` | Clear: all preprocessing values returned to defaults | Pass |
-| `CropRequested` | Clear: user wants to crop (not "crop completed") | Pass |
-| `RevertRequested` | Clear: user wants the original back | Pass |
-| `DisplayModeChanged` | Clear: the display mode radio changed | Pass |
-| `ControlsPanelToggled` | Could be confused with SetControlsVisible — but matches MetadataPanelToggled pattern (user toggled) vs Set (programmatic). Consistent. | Pass |
-| `SetControlsVisible` | Matches `SetMetadataVisible` — command pattern | Pass |
-| `SetPreprocessingValues` | Clear: set slider positions programmatically | Pass |
-| `applyCssFilters` | Clear: applies CSS filters to DOM | Pass |
-| `removeCssFilters` | Clear: removes CSS filters | Pass |
-| `onSliderChange` | Clear: callback for slider input events | Pass |
-| `handleDisplayModeChange` | Clear: handles radio button change | Pass |
-| `onCropRegionSelected` | Clear: callback when a crop region is selected | Pass |
-| `setPreprocessingValues` | JS version of the command handler | Pass |
-| `_binarizedActive` | Clear: flag for whether binarized image is showing | Pass |
-| `_cropMode` | Clear: whether we're waiting for a crop selection | Pass |
-| `_pendingCropRegion` | Clear: the selected region awaiting confirmation | Pass |
-| `_applyPending` | Clear: Apply clicked, waiting for host response | Pass |
+| `OverlayResized` | Clear: overlay geometry changed by user interaction. Covers both resize and move per task spec. | Pass |
+| `_isResizing` | Clear: boolean flag for active resize drag | Pass |
+| `_resizeHandle` | Clear: which handle ("nw", "se", etc.) is being dragged | Pass |
+| `_resizeOriginalRegion` | Clear: snapshot of geometry before resize started | Pass |
+| `_isMoving` | Clear: boolean flag for active move drag | Pass |
+| `_moveStartNorm` | Clear: normalized position where move drag began | Pass |
+| `_moveOriginalRegion` | Clear: snapshot of geometry before move started | Pass |
+| `HANDLE_SIZE` | Clear: size of resize handle squares in CSS pixels | Pass |
+| `getResizeHandles` | Clear: returns the 8 handle rectangles for a region | Pass |
+| `drawResizeHandles` | Clear: draws the 8 handles on canvas | Pass |
+| `drawSelectionBorder` | Clear: draws dashed border for non-Rect selection | Pass |
+| `hitTestResizeHandles` | Clear: tests mouse against handle positions | Pass |
+| `findOverlayById` | Clear: lookup overlay by id in _overlays array | Pass |
+| `minimumOverlaySize` | Clear: returns minimum dimensions in normalized coords | Pass |
+| `clampRegionToBounds` | Clear: constrains region to 0.0-1.0 coordinate space | Pass |
+| `applyResize` | Clear: computes new region from handle drag position | Pass |
+| `sendOverlayResizedEvent` | Clear: sends the OverlayResized IPC event | Pass |
+| `setViewerCursor` | Clear: sets CSS cursor on OSD container | Pass |
+| `cursorForPosition` | Clear: determines cursor style for a canvas position | Pass |
 
-**Banned words check:** No "data", "info", "handle", "process", "manager" in
-new names (except `handleDisplayModeChange` which follows the existing
-`handleCommand` pattern in bridge.js).
+**Banned words check:** No occurrences of data, info, manager, handler,
+process, item, do, perform, or execute in new names.
 
-**Changes made:** None. All names pass.
+**Scope-proportionality:** Short-lived locals (h, r, dx, dy, pos) are
+appropriately brief. Module-level state vars are descriptively named.
 
 ## Pass 3 — ARC expression (surface)
 
-**Examined:** All new code in bridge.js, viewer.html, viewer.css, lib.rs.
+**Examined:** All new code in `bridge.js` and `lib.rs`.
 
-**Comments audit:**
-- `applyCssFilters` has a decision comment documenting the brightness mapping
-  formula — this is a non-obvious mapping that the host app must replicate.
-  Appropriate decision comment.
-- CSS rotation comment documents the known risk of OSD coordinate interaction.
-  Appropriate warning comment.
-- No comments that restate code. Each JSDoc describes what the function does,
-  not how.
+**Comments:**
+- No comments restate code. Existing JSDoc describes contracts and
+  parameters.
+- Decision comments present: "Hit area padded by 3px for easier
+  grabbing" rationale is implicit in the `padding = 3` value and
+  JSDoc; no additional comment needed since the constant name and
+  usage make the intent clear.
+- The interaction priority order is documented in the `setupInteractionHandlers`
+  JSDoc with the explicit priority list.
 
 **Guard clauses:**
-- `applyCssFilters`: guard clause `if (!container) return;` at top
-- `removeCssFilters`: guard clause `if (!container) return;` at top
-- `setControlsVisible`: No guard needed (DOM queries are safe on null)
-- `onCropRegionSelected`: No deep nesting
+- `applyResize` uses a switch statement with direct returns — each case
+  is independent and at the same indentation level.
+- `pressHandler` uses early returns for each priority level, keeping the
+  happy path at low indentation.
+- `moveHandler` uses early returns for each active state.
 
 **One function, one thing:**
-- `applyCssFilters`: applies CSS filters (one thing)
-- `removeCssFilters`: removes CSS filters (one thing)
-- `onSliderChange`: decides whether to switch display mode (one thing)
-- `handleDisplayModeChange`: applies the selected display mode (one thing)
-- `startCropMode` / `onCropRegionSelected` / `confirmCrop` / `cancelCrop` /
-  `exitCropMode`: each handles one step of the crop state machine
+- Each function does exactly one thing at one level of abstraction.
+- `applyResize` only computes geometry — it does not draw or send events.
+- `sendOverlayResizedEvent` only sends the event — it does not modify state.
+- Handlers dispatch to functions rather than inlining logic.
 
 **Changes made:** None. Expression is clean.
