@@ -18,7 +18,8 @@ use iced::{Element, Subscription, Task};
 
 use vitrine::{
     ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay, OverlayGeometry,
-    OverlayStyle, Region, ServerConfig, ViewerCommand, ViewerConfig, ViewerId, ViewerManager,
+    OverlayStyle, Region, ServerConfig, ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
+    ViewerManager,
 };
 
 fn main() -> iced::Result {
@@ -110,7 +111,25 @@ impl App {
                     for (id, event) in mgr.poll_events() {
                         self.event_log.push(format!("[{id:?}] {event:?}"));
 
-                        if matches!(event, vitrine::ViewerEvent::Ready) {
+                        match &event {
+                            ViewerEvent::AutoSegmentRequested => {
+                                self.event_log
+                                    .push("  -> Simulating auto-segmentation...".into());
+                                self.simulate_auto_segment(id);
+                            }
+                            ViewerEvent::ExtractFeaturesRequested => {
+                                self.event_log
+                                    .push("  -> Simulating feature extraction...".into());
+                                self.simulate_extract_features(id);
+                            }
+                            ViewerEvent::AllRegionsCleared => {
+                                self.event_log
+                                    .push("  -> All segmentation regions cleared by user".into());
+                            }
+                            _ => {}
+                        }
+
+                        if matches!(event, ViewerEvent::Ready) {
                             if let Some(viewer_id) = self.viewer_id {
                                 let path = self.image_path.trim();
                                 let manifest = self.manifest_url.trim();
@@ -439,5 +458,88 @@ impl App {
                 eprintln!("Command error: {e}");
             }
         }
+    }
+
+    /// Simulate auto-segmentation by sending a few test overlays.
+    /// A real host app would run an algorithm and return actual results.
+    fn simulate_auto_segment(&self, viewer_id: ViewerId) {
+        let Some(mgr) = &self.manager else { return };
+        let overlays = vec![
+            Overlay {
+                id: "auto-seg-1".into(),
+                group: Some("auto-segment".into()),
+                geometry: OverlayGeometry::Rect {
+                    region: Region {
+                        x: 0.05,
+                        y: 0.05,
+                        w: 0.25,
+                        h: 0.15,
+                    },
+                },
+                style: OverlayStyle {
+                    stroke_color: "#ff8800".into(),
+                    fill_color: Some("rgba(255,136,0,0.15)".into()),
+                    stroke_width: 2.0,
+                },
+                label: Some("Auto Region 1".into()),
+                data: None,
+                interactive: true,
+            },
+            Overlay {
+                id: "auto-seg-2".into(),
+                group: Some("auto-segment".into()),
+                geometry: OverlayGeometry::Rect {
+                    region: Region {
+                        x: 0.4,
+                        y: 0.3,
+                        w: 0.3,
+                        h: 0.2,
+                    },
+                },
+                style: OverlayStyle {
+                    stroke_color: "#ff8800".into(),
+                    fill_color: Some("rgba(255,136,0,0.15)".into()),
+                    stroke_width: 2.0,
+                },
+                label: Some("Auto Region 2".into()),
+                data: None,
+                interactive: true,
+            },
+            Overlay {
+                id: "auto-seg-3".into(),
+                group: Some("auto-segment".into()),
+                geometry: OverlayGeometry::Rect {
+                    region: Region {
+                        x: 0.1,
+                        y: 0.6,
+                        w: 0.35,
+                        h: 0.25,
+                    },
+                },
+                style: OverlayStyle {
+                    stroke_color: "#ff8800".into(),
+                    fill_color: Some("rgba(255,136,0,0.15)".into()),
+                    stroke_width: 2.0,
+                },
+                label: Some("Auto Region 3".into()),
+                data: None,
+                interactive: true,
+            },
+        ];
+        let _ = mgr.send(viewer_id, ViewerCommand::AddOverlays { overlays });
+    }
+
+    /// Simulate feature extraction by sending ExtractionComplete after a delay.
+    /// A real host app would run extraction and return actual results.
+    fn simulate_extract_features(&self, viewer_id: ViewerId) {
+        let Some(mgr) = &self.manager else { return };
+        // In a real app this would be async. For the example, send immediately.
+        let _ = mgr.send(
+            viewer_id,
+            ViewerCommand::ExtractionComplete {
+                success: true,
+                message: "Features extracted for 3 regions".into(),
+            },
+        );
     }
 }
