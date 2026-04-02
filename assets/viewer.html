@@ -72,6 +72,20 @@
                 <div class="controls-section">
                     <button id="revert-btn" class="controls-btn">Revert to Original</button>
                 </div>
+                <!-- Region list -->
+                <div class="controls-section">
+                    <div class="controls-section-heading">Regions <span id="region-count-badge"></span></div>
+                    <div id="region-list" class="region-list"></div>
+                </div>
+                <!-- Segmentation action buttons -->
+                <div class="controls-section controls-buttons segmentation-buttons">
+                    <button id="auto-segment-btn" class="controls-btn controls-btn-primary">Auto-segment</button>
+                    <button id="clear-regions-btn" class="controls-btn">Clear All</button>
+                </div>
+                <div class="controls-section">
+                    <button id="extract-btn" class="controls-btn controls-btn-primary extract-btn-full">Extract Features</button>
+                    <div id="extract-result" class="extract-result" style="display:none;"></div>
+                </div>
             </div>
         </div>
         <!-- Main content area -->

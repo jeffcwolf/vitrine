@@ -26,3 +26,9 @@ RED   command_extraction_complete_round_trip — expected: compile error (varian
 RED   command_extraction_complete_has_type_tag — expected: compile error (variant missing)
 GREEN all 8 new tests pass (125 total) — AutoSegmentRequested, ExtractFeaturesRequested,
       AllRegionsCleared (events), ExtractionComplete (command)
+DECISION  rebuildRegionList() called from every overlay mutation point: addOverlay, addOverlays,
+          removeOverlay, clearOverlays, deleteOverlayById, finishDrawing, resize release,
+          move release, click select, click deselect
+DECISION  selectAndNavigateToOverlay: 20% padding on fitBounds + brief highlight flash (400ms)
+DECISION  Auto-segment button loading state reset when AddOverlays arrives with auto-segment group
+DECISION  Extract result auto-hides after 5 seconds

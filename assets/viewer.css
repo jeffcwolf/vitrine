@@ -358,6 +358,129 @@ html, body {
     color: #fff;
 }
 
+/* Region list */
+.region-list {
+    max-height: 200px;
+    overflow-y: auto;
+    border: 1px solid #444;
+    border-radius: 4px;
+    background: #1a1a1a;
+}
+
+.region-list:empty::after {
+    content: "No regions";
+    display: block;
+    padding: 8px;
+    color: #666;
+    font-size: 11px;
+    font-style: italic;
+    text-align: center;
+}
+
+.region-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 8px;
+    cursor: pointer;
+    border-bottom: 1px solid #333;
+    font-size: 12px;
+    color: #ccc;
+}
+
+.region-item:last-child {
+    border-bottom: none;
+}
+
+.region-item:hover {
+    background: #2a2a2a;
+}
+
+.region-item.selected {
+    background: #2a4a7a;
+    border-left: 3px solid #5b9bd5;
+    padding-left: 5px;
+}
+
+.region-item-info {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex: 1;
+    min-width: 0;
+}
+
+.region-item-label {
+    font-size: 12px;
+    color: #ddd;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.region-item-detail {
+    font-size: 10px;
+    color: #888;
+}
+
+.region-item-delete {
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: #888;
+    font-size: 14px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 0;
+    line-height: 1;
+    margin-left: 4px;
+}
+
+.region-item-delete:hover {
+    background: #553333;
+    color: #ff6666;
+}
+
+/* Region count badge */
+#region-count-badge {
+    font-size: 10px;
+    color: #5b9bd5;
+    font-weight: normal;
+}
+
+/* Segmentation buttons */
+.segmentation-buttons {
+    flex-wrap: wrap;
+}
+
+.extract-btn-full {
+    width: 100%;
+}
+
+.extract-result {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+}
+
+.extract-result.success {
+    background: #1a3a1a;
+    color: #6fbf6f;
+    border: 1px solid #2a5a2a;
+}
+
+.extract-result.error {
+    background: #3a1a1a;
+    color: #bf6f6f;
+    border: 1px solid #5a2a2a;
+}
+
 #status {
     position: fixed;
     bottom: 8px;
