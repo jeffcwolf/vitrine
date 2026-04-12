@@ -7,6 +7,7 @@ edition = "2024"
 vitrine-types = { workspace = true }
 vitrine-window = { workspace = true }
 vitrine-server = { workspace = true }
+raw-window-handle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 

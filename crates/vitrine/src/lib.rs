@@ -35,19 +35,30 @@ pub struct ViewerManager {
     server_handle: Option<vitrine_server::ServerHandle>,
 }
 
-/// Groups the native window, webview, and communication handle for one viewer.
+/// How the viewer's webview is hosted — standalone window or embedded child view.
+///
+/// Determines what the webview is attached to and what cleanup happens on drop.
+enum ViewerHost {
+    /// Standalone native window (created by [`ViewerManager::open`]).
+    Window(vitrine_window::NativeWindow),
+    /// Child view embedded in the host app's window (created by
+    /// [`ViewerManager::open_embedded`]).
+    Embedded(vitrine_window::EmbeddedView),
+}
+
+/// Groups the host view/window, webview, and communication handle for one viewer.
 ///
 /// Field declaration order determines drop order: handle first, then webview,
-/// then native window. The webview must be dropped before the window it is
+/// then host. The webview must be dropped before the window or view it is
 /// attached to.
 struct ViewerEntry {
     /// Thread-safe handle for command/event communication.
     handle: vitrine_window::ViewerHandle,
-    /// GUI-thread webview component — dropped before `_native_window`.
+    /// GUI-thread webview component — dropped before `_host`.
     viewer_window: vitrine_window::ViewerWindow,
-    /// Platform-native window — dropped last to prevent destruction
-    /// before the webview is released.
-    native_window: vitrine_window::NativeWindow,
+    /// Platform-native window or embedded view — dropped last to prevent
+    /// destruction before the webview is released.
+    _host: ViewerHost,
 }
 
 /// Errors from the Vitrine facade.
@@ -129,7 +140,7 @@ impl ViewerManager {
             ViewerEntry {
                 handle,
                 viewer_window,
-                native_window,
+                _host: ViewerHost::Window(native_window),
             },
         );
 
@@ -225,7 +236,9 @@ impl ViewerManager {
             .viewers
             .get(&id)
             .ok_or(VitrineError::UnknownViewer(id))?;
-        entry.native_window.set_position(x, y);
+        if let ViewerHost::Window(ref window) = entry._host {
+            window.set_position(x, y);
+        }
         Ok(())
     }
 
@@ -248,7 +261,110 @@ impl ViewerManager {
             .viewers
             .get(&id)
             .ok_or(VitrineError::UnknownViewer(id))?;
-        entry.native_window.set_size(width, height);
+        if let ViewerHost::Window(ref window) = entry._host {
+            window.set_size(width, height);
+        }
+        Ok(())
+    }
+
+    /// Open a viewer embedded as a child view within an existing window.
+    ///
+    /// The webview renders inside the host window at the position specified
+    /// by `config.x`/`config.y` (defaulting to origin) and size
+    /// `config.width`/`config.height`. It moves with the parent window
+    /// automatically. Use [`set_embedded_frame`] and [`set_embedded_hidden`]
+    /// to reposition or show/hide the embedded view.
+    ///
+    /// Returns the same [`ViewerId`] used for commands and events — all
+    /// [`ViewerCommand`]/[`ViewerEvent`] types work identically for
+    /// embedded and standalone viewers.
+    ///
+    /// Must be called on the main thread (from an Iced update handler).
+    ///
+    /// [`set_embedded_frame`]: ViewerManager::set_embedded_frame
+    /// [`set_embedded_hidden`]: ViewerManager::set_embedded_hidden
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VitrineError::Window`] if the embedded view or webview
+    /// cannot be created.
+    pub fn open_embedded<W: raw_window_handle::HasWindowHandle>(
+        &mut self,
+        parent: &W,
+        config: ViewerConfig,
+    ) -> Result<ViewerId, VitrineError> {
+        let id = ViewerId(self.next_id);
+        self.next_id += 1;
+
+        let embedded_view = vitrine_window::EmbeddedView::new(
+            parent,
+            config.x.unwrap_or(0),
+            config.y.unwrap_or(0),
+            config.width,
+            config.height,
+        )?;
+
+        let (viewer_window, handle) =
+            vitrine_window::ViewerWindow::new(&embedded_view, &config, self.server_port)?;
+
+        self.viewers.insert(
+            id,
+            ViewerEntry {
+                handle,
+                viewer_window,
+                _host: ViewerHost::Embedded(embedded_view),
+            },
+        );
+
+        Ok(id)
+    }
+
+    /// Reposition and resize an embedded viewer within its parent window.
+    ///
+    /// Coordinates are relative to the parent content view's origin
+    /// (bottom-left on macOS). No-op if the viewer was opened with
+    /// [`open`](ViewerManager::open) (standalone window).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VitrineError::UnknownViewer`] if `id` does not correspond
+    /// to an open viewer.
+    pub fn set_embedded_frame(
+        &mut self,
+        id: ViewerId,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), VitrineError> {
+        let entry = self
+            .viewers
+            .get(&id)
+            .ok_or(VitrineError::UnknownViewer(id))?;
+        if let ViewerHost::Embedded(ref view) = entry._host {
+            view.set_frame(x, y, width, height);
+        }
+        Ok(())
+    }
+
+    /// Show or hide an embedded viewer.
+    ///
+    /// When hidden, the webview is invisible but preserves all state
+    /// (scroll position, JavaScript state, etc.). No-op if the viewer
+    /// was opened with [`open`](ViewerManager::open) (standalone window).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VitrineError::UnknownViewer`] if `id` does not correspond
+    /// to an open viewer.
+    pub fn set_embedded_hidden(&mut self, id: ViewerId, hidden: bool) -> Result<(), VitrineError> {
+        let entry = self
+            .viewers
+            .get(&id)
+            .ok_or(VitrineError::UnknownViewer(id))?;
+        if let ViewerHost::Embedded(ref view) = entry._host {
+            view.set_hidden(hidden);
+        }
         Ok(())
     }
 }
@@ -317,6 +433,46 @@ mod tests {
 
         let bogus_id = ViewerId(9999);
         let result = mgr.set_window_position(bogus_id, 100, 200);
+        match result {
+            Err(VitrineError::UnknownViewer(id)) => {
+                assert_eq!(id, bogus_id, "error should carry the bogus id");
+            }
+            other => panic!("expected UnknownViewer error, got: {other:?}"),
+        }
+        mgr.shutdown();
+    }
+
+    #[test]
+    #[ignore = "requires platform display and running server"]
+    fn set_embedded_frame_unknown_viewer_returns_error() {
+        let mut mgr = ViewerManager::new(vitrine_server::ServerConfig {
+            image_directory: std::path::PathBuf::from("."),
+            cache_dir: None,
+        })
+        .expect("server should start");
+
+        let bogus_id = ViewerId(9999);
+        let result = mgr.set_embedded_frame(bogus_id, 0, 0, 400, 300);
+        match result {
+            Err(VitrineError::UnknownViewer(id)) => {
+                assert_eq!(id, bogus_id, "error should carry the bogus id");
+            }
+            other => panic!("expected UnknownViewer error, got: {other:?}"),
+        }
+        mgr.shutdown();
+    }
+
+    #[test]
+    #[ignore = "requires platform display and running server"]
+    fn set_embedded_hidden_unknown_viewer_returns_error() {
+        let mut mgr = ViewerManager::new(vitrine_server::ServerConfig {
+            image_directory: std::path::PathBuf::from("."),
+            cache_dir: None,
+        })
+        .expect("server should start");
+
+        let bogus_id = ViewerId(9999);
+        let result = mgr.set_embedded_hidden(bogus_id, true);
         match result {
             Err(VitrineError::UnknownViewer(id)) => {
                 assert_eq!(id, bogus_id, "error should carry the bogus id");

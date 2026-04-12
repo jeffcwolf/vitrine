@@ -1,13 +1,17 @@
-//! Platform-native window creation for hosting wry webviews.
+//! Platform-native window and view creation for hosting wry webviews.
 //!
-//! Creates a bare native window (no event loop, no application delegate) that
-//! participates in whatever event loop is already running. On macOS this is an
-//! `NSWindow` created via the `cocoa` crate; on other platforms, a stub that
-//! returns an error directing users to Session 13.
+//! Provides two hosting mechanisms for wry webviews:
 //!
-//! The returned [`NativeWindow`] implements [`HasWindowHandle`] and
-//! [`HasDisplayHandle`] from `raw-window-handle 0.6`, which is all that
-//! `wry::WebViewBuilder::build()` requires.
+//! - [`NativeWindow`] — a standalone native window (macOS `NSWindow`) that
+//!   participates in the host application's event loop.
+//! - [`EmbeddedView`] — a child view (macOS `NSView`) added as a subview of
+//!   an existing window's content view, allowing the webview to render inside
+//!   the host application's own window.
+//!
+//! Both implement [`HasWindowHandle`] and [`HasDisplayHandle`] from
+//! `raw-window-handle 0.6`, which is all that `wry::WebViewBuilder::build()`
+//! requires. On non-macOS platforms, both return errors directing users to
+//! future platform support.
 
 use crate::WindowError;
 
@@ -197,8 +201,179 @@ mod macos {
     // by default. NSWindow operations must happen on the main thread, which
     // matches our usage (created and dropped on the GUI/main thread).
     // We do NOT implement Send or Sync.
+
+    // -----------------------------------------------------------------------
+    // EmbeddedView — child NSView for hosting a webview inside an existing
+    // window, rather than in a standalone NSWindow.
+    // -----------------------------------------------------------------------
+
+    /// A child NSView embedded within an existing window's content view.
+    ///
+    /// Unlike [`NativeWindow`] which creates a standalone `NSWindow`,
+    /// `EmbeddedView` creates a bare `NSView` and adds it as a subview of
+    /// the parent window's content view. The webview renders inside this
+    /// child view, making it appear as a native panel within the host
+    /// application's window.
+    ///
+    /// The embedded view moves with the parent window automatically — no
+    /// repositioning needed. Show/hide is controlled via [`set_hidden`].
+    ///
+    /// [`set_hidden`]: EmbeddedView::set_hidden
+    pub struct EmbeddedView {
+        /// The child `NSView` that hosts the webview.
+        ns_view: id,
+        /// Retains a reference to the parent content view to prevent
+        /// premature deallocation while the child view is attached.
+        _parent_view: id,
+    }
+
+    impl EmbeddedView {
+        /// Create an embedded view as a child of the given window.
+        ///
+        /// `parent_handle` must be a window handle (e.g., from winit/Iced).
+        /// The child view is created at `(x, y)` relative to the parent's
+        /// content view origin (bottom-left on macOS) with the given
+        /// dimensions.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`WindowError::WebviewCreation`] if the parent handle is
+        /// not an AppKit handle, the parent view has no window, or NSView
+        /// allocation fails.
+        pub fn new(
+            parent_handle: &impl raw_window_handle::HasWindowHandle,
+            x: i32,
+            y: i32,
+            width: u32,
+            height: u32,
+        ) -> Result<Self, WindowError> {
+            let parent_window_handle = parent_handle.window_handle().map_err(|e| {
+                WindowError::WebviewCreation(format!("failed to get window handle: {e}"))
+            })?;
+
+            let parent_ns_view = match parent_window_handle.as_raw() {
+                RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr() as id,
+                _ => {
+                    return Err(WindowError::WebviewCreation(
+                        "expected AppKit window handle for embedded view".into(),
+                    ));
+                }
+            };
+
+            // SAFETY: All Cocoa FFI calls cross the Objective-C runtime boundary.
+            // Each call is individually justified:
+            // - [ns_view window]: returns the NSWindow owning the parent view
+            // - [window contentView]: returns the window's content view
+            // - [NSView alloc] + [initWithFrame:]: standard allocation pattern
+            // - [contentView addSubview:]: attaches child to parent's view hierarchy
+            // Nil checks guard against allocation failures.
+            unsafe {
+                let parent_window: id = msg_send![parent_ns_view, window];
+                if parent_window.is_null() {
+                    return Err(WindowError::WebviewCreation(
+                        "parent view has no associated window".into(),
+                    ));
+                }
+
+                let content_view: id = msg_send![parent_window, contentView];
+                if content_view.is_null() {
+                    return Err(WindowError::WebviewCreation(
+                        "parent window has no content view".into(),
+                    ));
+                }
+
+                let frame = NSRect::new(
+                    NSPoint::new(f64::from(x), f64::from(y)),
+                    NSSize::new(f64::from(width), f64::from(height)),
+                );
+
+                let child_view: id = msg_send![objc::class!(NSView), alloc];
+                let child_view: id = msg_send![child_view, initWithFrame: frame];
+                if child_view.is_null() {
+                    return Err(WindowError::WebviewCreation(
+                        "NSView allocation returned nil".into(),
+                    ));
+                }
+
+                let _: () = msg_send![content_view, addSubview: child_view];
+
+                Ok(Self {
+                    ns_view: child_view,
+                    _parent_view: content_view,
+                })
+            }
+        }
+
+        /// Reposition and resize the embedded view within its parent.
+        ///
+        /// Coordinates are relative to the parent content view's origin
+        /// (bottom-left on macOS). Call this when the host app's layout
+        /// changes (window resize, panel resize, etc.).
+        pub fn set_frame(&self, x: i32, y: i32, width: u32, height: u32) {
+            // SAFETY: setFrame: is a standard NSView method. The ns_view
+            // pointer is valid for the lifetime of self.
+            unsafe {
+                let frame = NSRect::new(
+                    NSPoint::new(f64::from(x), f64::from(y)),
+                    NSSize::new(f64::from(width), f64::from(height)),
+                );
+                let _: () = msg_send![self.ns_view, setFrame: frame];
+            }
+        }
+
+        /// Show or hide the embedded view.
+        ///
+        /// When hidden, the view is invisible but stays in memory — all
+        /// webview state (scroll position, JavaScript state, etc.) is
+        /// preserved. Showing it again is instant with no reload.
+        pub fn set_hidden(&self, hidden: bool) {
+            // SAFETY: setHidden: is a standard NSView method. The ns_view
+            // pointer is valid for the lifetime of self.
+            unsafe {
+                let hidden_bool: cocoa::base::BOOL = if hidden { cocoa::base::YES } else { NO };
+                let _: () = msg_send![self.ns_view, setHidden: hidden_bool];
+            }
+        }
+    }
+
+    impl HasWindowHandle for EmbeddedView {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            // SAFETY: The ns_view pointer is valid for the lifetime of self
+            // because self owns the NSView (allocated in new(), released in
+            // drop()).
+            let ns_view_ptr = unsafe { NonNull::new_unchecked(self.ns_view as *mut c_void) };
+            let handle = AppKitWindowHandle::new(ns_view_ptr);
+            // SAFETY: The handle borrows from self, which owns the NSView.
+            // The lifetime is correct.
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(handle)) })
+        }
+    }
+
+    impl HasDisplayHandle for EmbeddedView {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            let handle = AppKitDisplayHandle::new();
+            // SAFETY: AppKit display handle is a zero-sized marker — always valid.
+            Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::AppKit(handle)) })
+        }
+    }
+
+    impl Drop for EmbeddedView {
+        fn drop(&mut self) {
+            // SAFETY: removeFromSuperview detaches the child view from its
+            // parent's view hierarchy. We allocated this view in new(), so
+            // we are responsible for removing it.
+            unsafe {
+                let _: () = msg_send![self.ns_view, removeFromSuperview];
+            }
+        }
+    }
+
+    // EmbeddedView holds Objective-C object pointers — same threading
+    // constraints as NativeWindow. Not Send or Sync.
 }
 
+#[cfg(target_os = "macos")]
+pub use macos::EmbeddedView;
 #[cfg(target_os = "macos")]
 pub use macos::NativeWindow;
 
@@ -283,6 +458,75 @@ impl raw_window_handle::HasDisplayHandle for NativeWindow {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+/// Placeholder for non-macOS platforms.
+///
+/// Embedded view creation for Windows and Linux is planned alongside
+/// native window support.
+pub struct EmbeddedView {
+    _private: (),
+}
+
+#[cfg(not(target_os = "macos"))]
+impl EmbeddedView {
+    /// Create an embedded view as a child of the given window.
+    ///
+    /// On non-macOS platforms, this always returns an error.
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`WindowError::WebviewCreation`] on this platform.
+    pub fn new(
+        _parent_handle: &impl raw_window_handle::HasWindowHandle,
+        _x: i32,
+        _y: i32,
+        _width: u32,
+        _height: u32,
+    ) -> Result<Self, WindowError> {
+        Err(WindowError::WebviewCreation(
+            "Embedded views are not yet supported on this platform. \
+             macOS is supported; Windows and Linux support is planned."
+                .into(),
+        ))
+    }
+
+    /// Reposition and resize the embedded view (no-op on unsupported platforms).
+    ///
+    /// Embedded view creation is not yet supported on this platform, so
+    /// this method cannot be called on a live view. Provided for API
+    /// compatibility.
+    pub fn set_frame(&self, _x: i32, _y: i32, _width: u32, _height: u32) {
+        // No-op: EmbeddedView cannot be constructed on this platform.
+    }
+
+    /// Show or hide the embedded view (no-op on unsupported platforms).
+    ///
+    /// Embedded view creation is not yet supported on this platform, so
+    /// this method cannot be called on a live view. Provided for API
+    /// compatibility.
+    pub fn set_hidden(&self, _hidden: bool) {
+        // No-op: EmbeddedView cannot be constructed on this platform.
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl raw_window_handle::HasWindowHandle for EmbeddedView {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        unreachable!("EmbeddedView cannot be constructed on this platform")
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl raw_window_handle::HasDisplayHandle for EmbeddedView {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        unreachable!("EmbeddedView cannot be constructed on this platform")
+    }
+}
+
 /// Create a platform-native window for hosting a wry webview.
 ///
 /// On non-macOS platforms, this always returns an error. Native window
@@ -351,5 +595,52 @@ mod tests {
     fn native_window_implements_has_display_handle() {
         fn assert_has_display_handle<T: raw_window_handle::HasDisplayHandle>() {}
         assert_has_display_handle::<NativeWindow>();
+    }
+
+    // --- EmbeddedView tests ---
+
+    #[test]
+    fn embedded_view_non_macos_returns_error() {
+        // On non-macOS platforms, EmbeddedView::new must return an error
+        // with a clear message about platform support.
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Create a dummy handle that implements HasWindowHandle.
+            struct DummyHandle;
+            impl raw_window_handle::HasWindowHandle for DummyHandle {
+                fn window_handle(
+                    &self,
+                ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+                {
+                    Err(raw_window_handle::HandleError::Unavailable)
+                }
+            }
+
+            let result = EmbeddedView::new(&DummyHandle, 0, 0, 800, 600);
+            match result {
+                Err(WindowError::WebviewCreation(msg)) => {
+                    assert!(
+                        msg.contains("not yet supported"),
+                        "error should mention platform support: {msg}"
+                    );
+                }
+                other => panic!("expected WebviewCreation error, got: {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn embedded_view_implements_has_window_handle() {
+        // Compile-time check — if it compiles, the trait is implemented.
+        fn assert_has_window_handle<T: raw_window_handle::HasWindowHandle>() {}
+        assert_has_window_handle::<EmbeddedView>();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn embedded_view_implements_has_display_handle() {
+        fn assert_has_display_handle<T: raw_window_handle::HasDisplayHandle>() {}
+        assert_has_display_handle::<EmbeddedView>();
     }
 }
