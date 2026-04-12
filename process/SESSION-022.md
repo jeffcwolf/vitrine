@@ -33,3 +33,11 @@ REFACTOR  Pass 2 (ARC names): All 13 new names pass misunderstanding test.
           No banned words. Scope-proportionality correct.
 REFACTOR  Pass 3 (ARC expression): No restating comments. Guard clauses correct.
           Each callback does one thing at one abstraction level.
+GATE  cargo fmt --check — PASS
+GATE  cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS
+GATE  cargo test -p vitrine-types — PASS (159 tests)
+GATE  cargo test -p vitrine-server — PASS (76 tests)
+GATE  RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server — PASS
+READ  livery/skills/review-for-red-flags.md
+READ  livery/skills/review-docs.md
+READ  livery/skills/naming-review.md
