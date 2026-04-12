@@ -232,6 +232,108 @@ pub struct MetadataEntry {
     pub value: String,
 }
 
+/// How a table column's values should be interpreted for sorting,
+/// filtering, and display. Determines which AG Grid column filter
+/// and comparator the viewer applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColumnType {
+    /// Free-form text. Uses text filter and lexicographic sort.
+    Text,
+    /// Numeric values. Uses number filter and numeric sort.
+    Number,
+    /// Date strings. Uses date filter.
+    Date,
+    /// Boolean values (`"true"` / `"false"` strings).
+    Boolean,
+    /// Categorical tags. Uses text filter.
+    Tag,
+}
+
+/// Definition of a single column in a data table.
+///
+/// Controls how the column is displayed, whether it supports sorting
+/// and filtering, and its initial width. Passed as part of a `LoadTable`
+/// command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableColumn {
+    /// Unique identifier for this column, used as the AG Grid field name
+    /// and as the key in `TableRow::cells`.
+    pub id: String,
+    /// Human-readable header text displayed at the top of the column.
+    pub label: String,
+    /// Data type for sorting, filtering, and display.
+    pub column_type: ColumnType,
+    /// Initial column width in pixels. `None` lets AG Grid auto-size.
+    pub width: Option<u32>,
+    /// Whether the column can be sorted by clicking the header.
+    pub sortable: bool,
+    /// Whether the column shows a filter input.
+    pub filterable: bool,
+    /// Whether cells in this column can be edited inline.
+    pub editable: bool,
+    /// Whether the column is visible. Hidden columns can be shown later
+    /// via the AG Grid column picker.
+    pub visible: bool,
+}
+
+impl Default for TableColumn {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            column_type: ColumnType::Text,
+            width: None,
+            sortable: true,
+            filterable: true,
+            editable: false,
+            visible: true,
+        }
+    }
+}
+
+/// A single row of table data.
+///
+/// Each row has a unique `id` (used for selection events and row
+/// identification) and a map of column-id to cell-value strings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableRow {
+    /// Unique identifier for this row, returned in click and selection events.
+    pub id: String,
+    /// Cell values keyed by column `id`. Missing keys render as empty cells.
+    pub cells: std::collections::HashMap<String, String>,
+}
+
+/// Configuration for table display behavior.
+///
+/// Controls row height, row numbering, selection mode, inline editing,
+/// and frozen (pinned) columns. Passed as part of a `LoadTable` command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableConfig {
+    /// Row height in pixels. `None` uses AG Grid's default.
+    pub row_height: Option<u32>,
+    /// Whether to show a row-number column as the first column.
+    pub show_row_numbers: bool,
+    /// Whether multiple rows can be selected simultaneously.
+    pub enable_multi_select: bool,
+    /// Whether inline cell editing is enabled globally.
+    pub enable_inline_edit: bool,
+    /// Number of leading columns to pin (freeze) on the left.
+    /// `None` means no pinned columns.
+    pub frozen_columns: Option<u32>,
+}
+
+impl Default for TableConfig {
+    fn default() -> Self {
+        Self {
+            row_height: None,
+            show_row_numbers: false,
+            enable_multi_select: false,
+            enable_inline_edit: false,
+            frozen_columns: None,
+        }
+    }
+}
+
 /// Commands sent from the Iced app to a viewer window via the IPC bridge.
 ///
 /// Each variant is serialized as JSON with a `"type"` field matching the
@@ -400,6 +502,35 @@ pub enum ViewerCommand {
     SetTheme {
         /// Theme name or configuration string.
         theme: String,
+    },
+    /// Load a data table into the viewer, replacing any current content.
+    ///
+    /// Switches the viewer to table mode (hiding image/PDF containers)
+    /// and renders an AG Grid with the specified columns, rows, and
+    /// configuration. Emits `TableReady` when the grid is rendered.
+    LoadTable {
+        /// Column definitions controlling headers, types, and behavior.
+        columns: Vec<TableColumn>,
+        /// Row data to display. Each row's `cells` map is keyed by column `id`.
+        rows: Vec<TableRow>,
+        /// Table display configuration (row height, selection mode, etc.).
+        config: TableConfig,
+    },
+    /// Replace all row data in the current table without rebuilding columns.
+    ///
+    /// Use this for efficient data updates when the column structure has not
+    /// changed. The grid retains its current sort and filter state.
+    UpdateTableData {
+        /// New row data replacing the current rows.
+        rows: Vec<TableRow>,
+    },
+    /// Programmatically select rows by their IDs.
+    ///
+    /// Clears any existing selection and selects only the specified rows.
+    /// Rows whose IDs do not match any current row data are silently ignored.
+    SetTableSelection {
+        /// IDs of the rows to select.
+        row_ids: Vec<String>,
     },
     /// Close the viewer window.
     Close,
@@ -572,6 +703,61 @@ pub enum ViewerEvent {
     /// All overlays in groups `"segmentation"` and `"auto-segment"` have been
     /// removed from the viewer. The host app should sync its data store.
     AllRegionsCleared,
+    /// The table has been rendered and is ready for interaction.
+    ///
+    /// Emitted after a `LoadTable` command completes grid initialization.
+    TableReady {
+        /// Number of rows loaded into the grid.
+        row_count: u32,
+        /// Number of columns in the grid.
+        column_count: u32,
+    },
+    /// A single row was clicked in the table.
+    TableRowClicked {
+        /// The `id` of the clicked row.
+        row_id: String,
+    },
+    /// A row was double-clicked in the table (typically: navigate to detail).
+    TableRowDoubleClicked {
+        /// The `id` of the double-clicked row.
+        row_id: String,
+    },
+    /// A cell value was edited inline in the table.
+    ///
+    /// Emitted when the user changes a cell value and commits the edit.
+    /// The host app should persist the change.
+    TableCellEdited {
+        /// The `id` of the row containing the edited cell.
+        row_id: String,
+        /// The column `id` of the edited cell.
+        column_id: String,
+        /// The cell value before the edit.
+        old_value: String,
+        /// The cell value after the edit.
+        new_value: String,
+    },
+    /// The set of selected rows changed in the table.
+    ///
+    /// Emitted when the user clicks a row, uses Ctrl/Shift-click for
+    /// multi-select, or when `SetTableSelection` is processed.
+    TableSelectionChanged {
+        /// The IDs of all currently selected rows.
+        row_ids: Vec<String>,
+    },
+    /// A column's sort order changed in the table.
+    TableSortChanged {
+        /// The `id` of the column whose sort changed.
+        column_id: String,
+        /// Whether the sort is ascending (`true`) or descending (`false`).
+        ascending: bool,
+    },
+    /// A column's filter value changed in the table.
+    TableFilterChanged {
+        /// The `id` of the filtered column.
+        column_id: String,
+        /// The filter value entered by the user.
+        value: String,
+    },
     /// A non-recoverable error occurred in the viewer.
     Error {
         /// Human-readable error description.
@@ -2606,6 +2792,461 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["type"], "ExtractionComplete");
+    }
+
+    // --- ColumnType ---
+
+    #[test]
+    fn column_type_round_trip() {
+        let ct = ColumnType::Number;
+        let json = serde_json::to_string(&ct).unwrap();
+        let back: ColumnType = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            ct, back,
+            "ColumnType::Number should survive JSON round-trip"
+        );
+    }
+
+    #[test]
+    fn column_type_all_variants_have_distinct_serialization() {
+        let variants = [
+            ColumnType::Text,
+            ColumnType::Number,
+            ColumnType::Date,
+            ColumnType::Boolean,
+            ColumnType::Tag,
+        ];
+        let jsons: Vec<String> = variants
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect();
+        let mut unique = jsons.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            5,
+            "all 5 ColumnType variants must serialize to distinct strings, got: {jsons:?}"
+        );
+    }
+
+    // --- TableColumn ---
+
+    #[test]
+    fn table_column_round_trip() {
+        let col = TableColumn {
+            id: "amount".into(),
+            label: "Amount".into(),
+            column_type: ColumnType::Number,
+            width: Some(150),
+            sortable: true,
+            filterable: false,
+            editable: true,
+            visible: true,
+        };
+        let json = serde_json::to_string(&col).unwrap();
+        let back: TableColumn = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "amount");
+        assert_eq!(back.label, "Amount");
+        assert_eq!(back.column_type, ColumnType::Number);
+        assert_eq!(back.width, Some(150));
+        assert!(back.sortable);
+        assert!(!back.filterable);
+        assert!(back.editable);
+        assert!(back.visible);
+    }
+
+    #[test]
+    fn table_column_default_has_sensible_values() {
+        let col = TableColumn::default();
+        assert_eq!(
+            col.column_type,
+            ColumnType::Text,
+            "default column type should be Text"
+        );
+        assert!(col.sortable, "columns should be sortable by default");
+        assert!(col.filterable, "columns should be filterable by default");
+        assert!(!col.editable, "columns should not be editable by default");
+        assert!(col.visible, "columns should be visible by default");
+        assert_eq!(col.width, None, "default width should be None (auto-size)");
+    }
+
+    // --- TableRow ---
+
+    #[test]
+    fn table_row_round_trip() {
+        let mut cells = std::collections::HashMap::new();
+        cells.insert("name".to_string(), "Alice".to_string());
+        cells.insert("age".to_string(), "30".to_string());
+        let row = TableRow {
+            id: "row-1".into(),
+            cells,
+        };
+        let json = serde_json::to_string(&row).unwrap();
+        let back: TableRow = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.id, "row-1");
+        assert_eq!(back.cells.get("name").unwrap(), "Alice");
+        assert_eq!(back.cells.get("age").unwrap(), "30");
+    }
+
+    // --- TableConfig ---
+
+    #[test]
+    fn table_config_round_trip() {
+        let config = TableConfig {
+            row_height: Some(40),
+            show_row_numbers: true,
+            enable_multi_select: true,
+            enable_inline_edit: false,
+            frozen_columns: Some(2),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: TableConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.row_height, Some(40));
+        assert!(back.show_row_numbers);
+        assert!(back.enable_multi_select);
+        assert!(!back.enable_inline_edit);
+        assert_eq!(back.frozen_columns, Some(2));
+    }
+
+    #[test]
+    fn table_config_default_has_sensible_values() {
+        let config = TableConfig::default();
+        assert_eq!(config.row_height, None, "default row_height should be None");
+        assert!(
+            !config.show_row_numbers,
+            "row numbers should be off by default"
+        );
+        assert!(
+            !config.enable_multi_select,
+            "multi-select should be off by default"
+        );
+        assert!(
+            !config.enable_inline_edit,
+            "inline edit should be off by default"
+        );
+        assert_eq!(config.frozen_columns, None, "no frozen columns by default");
+    }
+
+    // --- LoadTable command ---
+
+    #[test]
+    fn command_load_table_round_trip() {
+        let mut cells = std::collections::HashMap::new();
+        cells.insert("name".to_string(), "Bob".to_string());
+        let cmd = ViewerCommand::LoadTable {
+            columns: vec![TableColumn {
+                id: "name".into(),
+                label: "Name".into(),
+                ..TableColumn::default()
+            }],
+            rows: vec![TableRow {
+                id: "r1".into(),
+                cells,
+            }],
+            config: TableConfig::default(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::LoadTable {
+                columns,
+                rows,
+                config,
+            } => {
+                assert_eq!(columns.len(), 1);
+                assert_eq!(columns[0].id, "name");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, "r1");
+                assert_eq!(rows[0].cells.get("name").unwrap(), "Bob");
+                assert_eq!(config, TableConfig::default());
+            }
+            other => panic!("expected LoadTable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_load_table_has_type_tag() {
+        let cmd = ViewerCommand::LoadTable {
+            columns: vec![],
+            rows: vec![],
+            config: TableConfig::default(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "LoadTable");
+    }
+
+    // --- UpdateTableData command ---
+
+    #[test]
+    fn command_update_table_data_round_trip() {
+        let mut cells = std::collections::HashMap::new();
+        cells.insert("col1".to_string(), "val1".to_string());
+        let cmd = ViewerCommand::UpdateTableData {
+            rows: vec![TableRow {
+                id: "r2".into(),
+                cells,
+            }],
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::UpdateTableData { rows } => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, "r2");
+            }
+            other => panic!("expected UpdateTableData, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_update_table_data_has_type_tag() {
+        let cmd = ViewerCommand::UpdateTableData { rows: vec![] };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "UpdateTableData");
+    }
+
+    // --- SetTableSelection command ---
+
+    #[test]
+    fn command_set_table_selection_round_trip() {
+        let cmd = ViewerCommand::SetTableSelection {
+            row_ids: vec!["r1".into(), "r3".into()],
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetTableSelection { row_ids } => {
+                assert_eq!(row_ids, vec!["r1".to_string(), "r3".to_string()]);
+            }
+            other => panic!("expected SetTableSelection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_table_selection_has_type_tag() {
+        let cmd = ViewerCommand::SetTableSelection {
+            row_ids: vec!["x".into()],
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "SetTableSelection");
+    }
+
+    // --- TableReady event ---
+
+    #[test]
+    fn event_table_ready_round_trip() {
+        let event = ViewerEvent::TableReady {
+            row_count: 100,
+            column_count: 5,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableReady {
+                row_count,
+                column_count,
+            } => {
+                assert_eq!(row_count, 100);
+                assert_eq!(column_count, 5);
+            }
+            other => panic!("expected TableReady, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_ready_has_type_tag() {
+        let event = ViewerEvent::TableReady {
+            row_count: 0,
+            column_count: 0,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableReady");
+    }
+
+    // --- TableRowClicked event ---
+
+    #[test]
+    fn event_table_row_clicked_round_trip() {
+        let event = ViewerEvent::TableRowClicked {
+            row_id: "row-42".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableRowClicked { row_id } => {
+                assert_eq!(row_id, "row-42");
+            }
+            other => panic!("expected TableRowClicked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_row_clicked_has_type_tag() {
+        let event = ViewerEvent::TableRowClicked { row_id: "x".into() };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableRowClicked");
+    }
+
+    // --- TableRowDoubleClicked event ---
+
+    #[test]
+    fn event_table_row_double_clicked_round_trip() {
+        let event = ViewerEvent::TableRowDoubleClicked {
+            row_id: "row-7".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableRowDoubleClicked { row_id } => {
+                assert_eq!(row_id, "row-7");
+            }
+            other => panic!("expected TableRowDoubleClicked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_row_double_clicked_has_type_tag() {
+        let event = ViewerEvent::TableRowDoubleClicked { row_id: "x".into() };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableRowDoubleClicked");
+    }
+
+    // --- TableCellEdited event ---
+
+    #[test]
+    fn event_table_cell_edited_round_trip() {
+        let event = ViewerEvent::TableCellEdited {
+            row_id: "r1".into(),
+            column_id: "name".into(),
+            old_value: "Alice".into(),
+            new_value: "Bob".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableCellEdited {
+                row_id,
+                column_id,
+                old_value,
+                new_value,
+            } => {
+                assert_eq!(row_id, "r1");
+                assert_eq!(column_id, "name");
+                assert_eq!(old_value, "Alice");
+                assert_eq!(new_value, "Bob");
+            }
+            other => panic!("expected TableCellEdited, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_cell_edited_has_type_tag() {
+        let event = ViewerEvent::TableCellEdited {
+            row_id: "r1".into(),
+            column_id: "c1".into(),
+            old_value: "a".into(),
+            new_value: "b".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableCellEdited");
+    }
+
+    // --- TableSelectionChanged event ---
+
+    #[test]
+    fn event_table_selection_changed_round_trip() {
+        let event = ViewerEvent::TableSelectionChanged {
+            row_ids: vec!["r1".into(), "r3".into(), "r5".into()],
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableSelectionChanged { row_ids } => {
+                assert_eq!(row_ids, vec!["r1", "r3", "r5"]);
+            }
+            other => panic!("expected TableSelectionChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_selection_changed_has_type_tag() {
+        let event = ViewerEvent::TableSelectionChanged {
+            row_ids: vec!["x".into()],
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableSelectionChanged");
+    }
+
+    // --- TableSortChanged event ---
+
+    #[test]
+    fn event_table_sort_changed_round_trip() {
+        let event = ViewerEvent::TableSortChanged {
+            column_id: "date".into(),
+            ascending: false,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableSortChanged {
+                column_id,
+                ascending,
+            } => {
+                assert_eq!(column_id, "date");
+                assert!(!ascending);
+            }
+            other => panic!("expected TableSortChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_sort_changed_has_type_tag() {
+        let event = ViewerEvent::TableSortChanged {
+            column_id: "x".into(),
+            ascending: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableSortChanged");
+    }
+
+    // --- TableFilterChanged event ---
+
+    #[test]
+    fn event_table_filter_changed_round_trip() {
+        let event = ViewerEvent::TableFilterChanged {
+            column_id: "status".into(),
+            value: "active".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableFilterChanged { column_id, value } => {
+                assert_eq!(column_id, "status");
+                assert_eq!(value, "active");
+            }
+            other => panic!("expected TableFilterChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_filter_changed_has_type_tag() {
+        let event = ViewerEvent::TableFilterChanged {
+            column_id: "x".into(),
+            value: "y".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableFilterChanged");
     }
 }
 
