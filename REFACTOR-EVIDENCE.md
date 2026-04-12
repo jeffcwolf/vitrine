@@ -2,74 +2,106 @@
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-server/src/lib.rs` (new `register_file`,
-`serve_registered_file` handlers, `RegisterFileRequest`, `RegisterFileResponse`,
-`file_registry` field on `AppState`), `crates/vitrine-server/src/iiif.rs`
-(`compute_identifier` visibility change), `assets/bridge.js` (new
-`isAbsolutePath`, `registerFileForServing`, updated `LocalDirect` case).
+**Examined:** `crates/vitrine-types/src/lib.rs` (new `ColumnType`, `TableColumn`,
+`TableRow`, `TableConfig` types; `LoadTable`, `UpdateTableData`, `SetTableSelection`
+command variants; 7 new `ViewerEvent` variants), `crates/vitrine-server/src/lib.rs`
+(`AG_GRID_JS` constant, `lookup_embedded_asset` match arm), `assets/bridge.js`
+(new `switchToTableMode`, `handleLoadTable`, `handleUpdateTableData`,
+`handleSetTableSelection`, `agGridFilterForColumnType` functions),
+`assets/viewer.html` (table-container div, AG Grid script tag).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does each new function hide?**
-  - `register_file`: path canonicalization, SHA-256 token computation,
-    idempotent registry insertion, error mapping to HTTP status codes.
-    Callers POST a path and get a token.
-  - `serve_registered_file`: token lookup, async file read, MIME detection,
-    error handling for missing files. Callers GET with a token.
-  - `registerFileForServing` (JS): fetch POST, error handling, JSON
-    parsing. Callers get a Promise<token>.
-  - `isAbsolutePath` (JS): cross-platform (Unix/Windows) path detection.
-    Callers get a boolean.
+- **What complexity does each new module/function hide?**
+  - `handleLoadTable` (JS): AG Grid `createGrid` API, column-def mapping from
+    Vitrine types to AG Grid format, row-data transformation with `_rowId` prefix,
+    event wiring (click, double-click, sort, filter), grid lifecycle management.
+    Callers send a single `LoadTable` JSON command.
+  - `handleUpdateTableData` (JS): row-data transformation and `setGridOption` call.
+    Callers send a `UpdateTableData` JSON command.
+  - `handleSetTableSelection` (JS): node iteration and selection state management.
+    Callers send row IDs without knowing AG Grid's node model.
+  - `switchToTableMode` (JS): container visibility toggling, PDF/OSD cleanup.
+    Follows existing pattern — callers call one function.
+  - `agGridFilterForColumnType` (JS): mapping from Vitrine ColumnType enum to
+    AG Grid filter identifiers. Hides AG Grid filter naming convention.
 
-- **Can any module be deepened?** No. The file registry is a thin
-  HashMap — appropriate for a lookup table. Adding more logic would
-  be unjustified complexity.
+- **Can any module be deepened?** No. The Rust types are vocabulary types in
+  `vitrine-types` (shallow by design, ADR-001). The JS handlers each do one
+  substantive thing.
 
-- **Does any function do more than one thing?** No. Each handler
-  follows the single-responsibility pattern established by `serve_raw_file`
-  and `iiif_register`.
+- **Does any function do more than one thing?** No. `handleLoadTable` coordinates
+  grid creation (mapping + creation + event wiring), but these are not separable
+  — they share the `gridOptions` object and must execute atomically.
 
-- **Red Flags checked:** RF1 (Shallow Module) — file_registry is a
-  HashMap, not a module; no wrapper struct created. RF5 (Hard to Name) —
-  all names describe single actions. RF7 (Hard to Describe) — no "and"
-  in any function description. RF9 (Conjoined Methods) — no call sequences.
-  RF13 (Overexposure) — `compute_identifier` promoted to `pub(crate)`,
-  not `pub`; AppState remains private.
+- **Any pass-through methods?** No.
 
-**Changes:** None needed. Code follows existing patterns.
+- **Any temporal decomposition?** No.
+
+**Red Flags checked (all 13):** No violations found.
+- RF1 (Shallow Module): Vocabulary types are shallow by design (ADR-001).
+  JS handlers hide genuine AG Grid complexity.
+- RF2 (Information Leakage): AG Grid internals (`_rowId`, `agGrid.createGrid`,
+  `getColumnState`) are contained in bridge.js only.
+- RF7 (Special-General Mixture): `agGridFilterForColumnType` is a pure mapping
+  function with no special-case logic.
+- RF11 (Vague Name): No Manager/Handler/Processor names. `handleLoadTable`
+  follows the existing codebase `handle*` convention for command dispatch.
+- RF12 (Hard to Describe): Every function describable in one sentence without "and".
 
 ## Pass 2 — ARC names (surface)
 
-**Names reviewed:**
-- `RegisterFileRequest` / `RegisterFileResponse`: parallel to existing
-  `RegisterRequest` / `RegisterResponse` for IIIF. Clear, specific.
-- `register_file`: verb + object, matches `iiif_register`.
-- `serve_registered_file`: matches `serve_raw_file` pattern.
-- `file_registry`: distinguishes from `tile_registry`. Clear ownership.
-- `isAbsolutePath`: boolean function with `is` prefix. Unambiguous.
-- `registerFileForServing`: distinguishes from `registerTileSource`.
-  "ForServing" clarifies purpose.
-- `token` (vs `identifier`): distinct from IIIF `identifier` to prevent
-  confusion between the two registry systems.
+**Names reviewed (19 new names):**
 
-**Misunderstanding test:** Could `token` be confused with an auth token?
-In context (URL path `/file/{token}`), no — it's clearly a resource
-locator. The doc comment and response field name reinforce this.
+| Name | Misunderstanding test | Verdict |
+|---|---|---|
+| `ColumnType` | Could be confused with data type? No — `column_type` field on `TableColumn` anchors context | Pass |
+| `TableColumn` | Unambiguous — a column definition for a table | Pass |
+| `TableRow` | Unambiguous — a data row for a table | Pass |
+| `TableConfig` | Unambiguous — configuration for table display | Pass |
+| `LoadTable` | Could mean "load from table"? No — follows `LoadImage`/`LoadPdf` pattern (load content into viewer) | Pass |
+| `UpdateTableData` | Clear — replaces row data | Pass |
+| `SetTableSelection` | Clear — programmatically sets selection | Pass |
+| `TableReady` | Follows `Ready` pattern — table is rendered | Pass |
+| `TableRowClicked` | Clear event name | Pass |
+| `TableRowDoubleClicked` | Clear event name | Pass |
+| `TableCellEdited` | Clear event name | Pass |
+| `TableSelectionChanged` | Clear event name | Pass |
+| `TableSortChanged` | Clear event name | Pass |
+| `TableFilterChanged` | Clear event name | Pass |
+| `_gridApi` | Follows `_pdfDoc` convention for module-level state | Pass |
+| `_tableConfig` | Follows `_pdfFilename` convention | Pass |
+| `switchToTableMode` | Follows `switchToImageMode`/`switchToPdfMode` pattern | Pass |
+| `handleLoadTable` | Follows `handleExtractionComplete` pattern | Pass |
+| `agGridFilterForColumnType` | Describes the mapping precisely | Pass |
 
-**Changes:** None needed.
+**Banned words check:** No occurrences of `get`, `process`, `handle` (except in
+existing convention `handle*` for command dispatch), `check`, `data` (except in
+`UpdateTableData` where it specifically means "replace the data"), `info`, `item`, `flag`.
+
+**Scope-proportionality:** All wide-scope names are multi-word and precise.
+Module-private `_gridApi` uses short name appropriate for file-level scope.
 
 ## Pass 3 — ARC expression (surface)
 
-**Comments reviewed:**
-- `register_file` doc comment: explains security model, idempotency,
-  and hashing strategy. Decision-level, not restating.
-- `AppState::file_registry` doc comment: explains security rationale
-  (localhost-only, session-scoped). Decision-level.
-- `// SAFETY:` comments on lock expects: explain why panic is acceptable.
-  Consistent with existing pattern.
+**Comments audited:**
+- No comments that restate code in new JS functions.
+- JSDoc comments on all new functions describe contract (what the function does),
+  not implementation (how it does it).
+- Inline comment in `handleLoadTable` for `_rowId` field prefix is a decision
+  comment (why this convention exists) — retained.
 
-**Guard clauses:** `register_file` uses early returns for empty path
-and canonicalization errors. `serve_registered_file` uses early return
-for unknown token. Happy path at lowest indentation.
+**Guard clauses:**
+- `handleUpdateTableData`: guard clause returns early if `!_gridApi`.
+- `handleSetTableSelection`: guard clause returns early if `!_gridApi`.
+- `handleLoadTable`: no guard needed — always creates new grid.
 
-**Changes:** None needed.
+**One function, one thing:**
+- `agGridFilterForColumnType`: pure mapping, one thing.
+- `handleLoadTable`: grid creation (single cohesive operation).
+- `handleUpdateTableData`: row data replacement.
+- `handleSetTableSelection`: selection state update.
+
+**Complex boolean conditions:** None in new code.
+
+**No changes made during refactor.** Code as written passes all three passes.
