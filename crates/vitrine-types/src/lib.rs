@@ -558,6 +558,12 @@ pub enum ViewerCommand {
         /// Whether the column should be visible.
         visible: bool,
     },
+    /// Set the quick filter text for the current table, filtering across
+    /// all columns simultaneously. Empty string clears the filter.
+    SetQuickFilter {
+        /// The search text to filter by.
+        text: String,
+    },
     /// Close the viewer window.
     Close,
 }
@@ -3384,6 +3390,51 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["type"], "SetColumnVisibility");
+    }
+
+    // --- SetQuickFilter command ---
+
+    #[test]
+    fn command_set_quick_filter_round_trip() {
+        let cmd = ViewerCommand::SetQuickFilter {
+            text: "Codex".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetQuickFilter { text } => {
+                assert_eq!(text, "Codex");
+            }
+            other => panic!("expected SetQuickFilter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_quick_filter_has_type_tag() {
+        let cmd = ViewerCommand::SetQuickFilter {
+            text: "search".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "SetQuickFilter",
+            "SetQuickFilter must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_set_quick_filter_empty_text_round_trip() {
+        let cmd = ViewerCommand::SetQuickFilter {
+            text: String::new(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetQuickFilter { text } => {
+                assert_eq!(text, "", "empty text should clear the filter");
+            }
+            other => panic!("expected SetQuickFilter, got {other:?}"),
+        }
     }
 
     // --- TableColumnsChanged event ---

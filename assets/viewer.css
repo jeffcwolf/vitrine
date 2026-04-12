@@ -521,6 +521,59 @@ html, body {
     border-color: var(--pf-action-primary, #5b9bd5);
 }
 
+/* AG Grid status bar — themed */
+.ag-theme-alpine .ag-status-bar {
+    background: var(--pf-surface-tertiary, #2a2a2a);
+    border-top: 1px solid var(--pf-border-divider, #333);
+    color: var(--pf-text-secondary, #999);
+    font-size: 12px;
+}
+
+/* Source type badges */
+.type-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    text-transform: capitalize;
+    background: var(--pf-action-secondary, #333);
+    color: var(--pf-text-primary, #ccc);
+}
+
+.type-badge-manuscript {
+    background: var(--pf-action-primary, #5b9bd5);
+    color: var(--pf-text-on-primary, #fff);
+}
+
+.type-badge-article {
+    background: var(--pf-action-success, #4caf50);
+    color: var(--pf-text-on-primary, #fff);
+}
+
+.type-badge-archival-bundle {
+    background: var(--pf-action-warning, #ff9800);
+    color: var(--pf-text-on-primary, #fff);
+}
+
+.type-badge-document {
+    background: var(--pf-surface-selected, #2a4a7a);
+    color: var(--pf-text-on-primary, #fff);
+}
+
+/* Boolean checkmarks */
+.bool-check {
+    color: var(--pf-action-success, #4caf50);
+    font-size: 16px;
+    font-weight: bold;
+}
+
+.bool-empty {
+    color: var(--pf-text-disabled, #666);
+    font-size: 14px;
+}
+
 /* Status bar — themed */
 #status {
     position: fixed;
