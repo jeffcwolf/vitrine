@@ -173,6 +173,94 @@ impl ViewerWindow {
         Ok((viewer, handle))
     }
 
+    /// Attach a webview as a child view within an existing window.
+    ///
+    /// Unlike [`new`](Self::new) which creates a full-window webview,
+    /// this creates a positioned child webview using
+    /// `wry::WebViewBuilder::build_as_child`. The webview appears at the
+    /// position and size specified in `config` rather than filling the
+    /// entire window.
+    ///
+    /// Use [`set_bounds`](Self::set_bounds) to reposition and
+    /// [`set_visible`](Self::set_visible) to show/hide the child webview.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WindowError::WebviewCreation`] if the native webview
+    /// cannot be created.
+    pub fn new_as_child<W>(
+        window: &W,
+        config: &ViewerConfig,
+        server_port: u16,
+    ) -> Result<(Self, ViewerHandle), WindowError>
+    where
+        W: raw_window_handle::HasWindowHandle,
+    {
+        use wry::WebViewBuilder;
+        use wry::dpi::{LogicalPosition, LogicalSize};
+
+        let (command_tx, command_rx) = crossbeam_channel::unbounded::<String>();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded::<ViewerEvent>();
+
+        let url = format!("http://127.0.0.1:{server_port}/assets/viewer.html");
+
+        let webview = WebViewBuilder::new()
+            .with_url(&url)
+            .with_ipc_handler(move |msg: wry::http::Request<String>| {
+                let body = msg.body();
+                match parse_ipc_message(body) {
+                    Some(event) => {
+                        let _ = event_tx.send(event);
+                    }
+                    None => {
+                        let _ = event_tx.send(ViewerEvent::Error {
+                            message: format!("Malformed IPC message: {body}"),
+                        });
+                    }
+                }
+            })
+            .with_devtools(config.dev_tools)
+            .with_bounds(wry::Rect {
+                position: LogicalPosition::new(
+                    config.x.unwrap_or(0) as f64,
+                    config.y.unwrap_or(0) as f64,
+                )
+                .into(),
+                size: LogicalSize::new(config.width as f64, config.height as f64).into(),
+            })
+            .build_as_child(window)
+            .map_err(|e| WindowError::WebviewCreation(e.to_string()))?;
+
+        let viewer = Self {
+            webview,
+            command_rx,
+        };
+
+        let handle = ViewerHandle {
+            command_tx,
+            event_rx,
+            closed: false,
+        };
+
+        Ok((viewer, handle))
+    }
+
+    /// Reposition and resize the webview. Only effective for child webviews
+    /// created via [`new_as_child`](Self::new_as_child).
+    pub fn set_bounds(&self, x: i32, y: i32, width: u32, height: u32) {
+        use wry::dpi::{LogicalPosition, LogicalSize};
+        let _ = self.webview.set_bounds(wry::Rect {
+            position: LogicalPosition::new(x as f64, y as f64).into(),
+            size: LogicalSize::new(width as f64, height as f64).into(),
+        });
+    }
+
+    /// Show or hide the webview. Only effective for child webviews
+    /// created via [`new_as_child`](Self::new_as_child).
+    pub fn set_visible(&self, visible: bool) {
+        let _ = self.webview.set_visible(visible);
+    }
+
     /// Execute all pending commands queued by [`ViewerHandle::send`].
     ///
     /// Must be called on the GUI thread, typically inside the platform

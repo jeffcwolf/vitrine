@@ -41,9 +41,11 @@ pub struct ViewerManager {
 enum ViewerHost {
     /// Standalone native window (created by [`ViewerManager::open`]).
     Window(vitrine_window::NativeWindow),
-    /// Child view embedded in the host app's window (created by
-    /// [`ViewerManager::open_embedded`]).
-    Embedded(vitrine_window::EmbeddedView),
+    /// Child webview positioned within the host app's window (created by
+    /// [`ViewerManager::open_embedded`]). Positioning and visibility are
+    /// controlled via [`ViewerWindow::set_bounds`] and
+    /// [`ViewerWindow::set_visible`].
+    Child,
 }
 
 /// Groups the host view/window, webview, and communication handle for one viewer.
@@ -296,23 +298,15 @@ impl ViewerManager {
         let id = ViewerId(self.next_id);
         self.next_id += 1;
 
-        let embedded_view = vitrine_window::EmbeddedView::new(
-            parent,
-            config.x.unwrap_or(0),
-            config.y.unwrap_or(0),
-            config.width,
-            config.height,
-        )?;
-
         let (viewer_window, handle) =
-            vitrine_window::ViewerWindow::new(&embedded_view, &config, self.server_port)?;
+            vitrine_window::ViewerWindow::new_as_child(parent, &config, self.server_port)?;
 
         self.viewers.insert(
             id,
             ViewerEntry {
                 handle,
                 viewer_window,
-                _host: ViewerHost::Embedded(embedded_view),
+                _host: ViewerHost::Child,
             },
         );
 
@@ -341,8 +335,8 @@ impl ViewerManager {
             .viewers
             .get(&id)
             .ok_or(VitrineError::UnknownViewer(id))?;
-        if let ViewerHost::Embedded(ref view) = entry._host {
-            view.set_frame(x, y, width, height);
+        if let ViewerHost::Child = entry._host {
+            entry.viewer_window.set_bounds(x, y, width, height);
         }
         Ok(())
     }
@@ -362,8 +356,8 @@ impl ViewerManager {
             .viewers
             .get(&id)
             .ok_or(VitrineError::UnknownViewer(id))?;
-        if let ViewerHost::Embedded(ref view) = entry._host {
-            view.set_hidden(hidden);
+        if let ViewerHost::Child = entry._host {
+            entry.viewer_window.set_visible(!hidden);
         }
         Ok(())
     }
