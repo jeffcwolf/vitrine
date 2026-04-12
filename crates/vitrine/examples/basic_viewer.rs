@@ -53,6 +53,7 @@ enum Message {
     LoadTable,
     ToggleLanguageColumn,
     ApplySepiaTheme,
+    OpenEmbedded,
     MoveWindow,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
@@ -121,6 +122,22 @@ impl App {
                     "Toggled language column: visible={}",
                     self.language_column_visible
                 ));
+            }
+            Message::OpenEmbedded => {
+                // open_embedded() requires the parent window's
+                // HasWindowHandle. Iced 0.14 does not directly expose
+                // the underlying winit window handle to application
+                // code. Resolving this requires either:
+                //   (a) iced::window::run_with_handle() if available, or
+                //   (b) platform-specific access to the winit Window.
+                // This will be resolved in the Crucible integration
+                // session. For now, log the limitation.
+                self.event_log.push(
+                    "Open Embedded: requires Iced window handle (HasWindowHandle). \
+                     Iced 0.14 does not expose this directly — deferred to \
+                     Crucible integration session."
+                        .into(),
+                );
             }
             Message::ApplySepiaTheme => {
                 let mut tokens = std::collections::HashMap::new();
@@ -264,6 +281,7 @@ impl App {
             button("Load Table").on_press(Message::LoadTable),
             button("Toggle Column").on_press(Message::ToggleLanguageColumn),
             button("Sepia Theme").on_press(Message::ApplySepiaTheme),
+            button("Open Embedded").on_press(Message::OpenEmbedded),
             button("Move Window").on_press(Message::MoveWindow),
             button("Close").on_press(Message::CloseViewer),
         ]

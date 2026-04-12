@@ -1,45 +1,59 @@
-# REFACTOR-EVIDENCE.md — Session 24
+# REFACTOR-EVIDENCE.md — Session 25
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (changed `SetTheme` variant from
-`{ theme: String }` to `{ tokens: HashMap<String, String> }`), `assets/bridge.js`
-(new `handleSetTheme` function, new `SetTheme` case in `handleCommand` switch),
-`assets/viewer.css` (AG Grid, metadata panel, controls panel, status bar CSS
-updated with `var(--pf-*, fallback)` references),
-`crates/vitrine/examples/basic_viewer.rs` (new `ApplySepiaTheme` message + button).
+**Examined:** `crates/vitrine-window/src/native_window.rs` (new `EmbeddedView`
+struct with macOS Cocoa implementation + non-macOS stub),
+`crates/vitrine/src/lib.rs` (new `ViewerHost` enum, updated `ViewerEntry`,
+new `open_embedded`/`set_embedded_frame`/`set_embedded_hidden` methods),
+`crates/vitrine/examples/basic_viewer.rs` (new `OpenEmbedded` message + button).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does each new function/change hide?**
-  - `SetTheme { tokens }`: Hides CSS custom property application. The consuming app
-    sends a HashMap of key-value pairs — it does not need to know about
-    `document.documentElement.style.setProperty`, body background synchronization,
-    or how AG Grid consumes CSS variables.
-  - `handleSetTheme` in bridge.js: Hides the DOM API for setting CSS custom
-    properties and the body background synchronization. Single entry point for
-    theme application.
-  - CSS `var(--pf-*, fallback)` pattern: Hides the theming mechanism from the
-    layout/sizing CSS. Without `SetTheme`, fallback values produce the same dark
-    theme as before — zero visual regression.
+- **What complexity does each new type/function hide?**
+  - `EmbeddedView`: Hides NSView lifecycle management (alloc/initWithFrame/
+    addSubview/removeFromSuperview), Cocoa coordinate system translation,
+    raw-window-handle trait compliance, visibility toggling via setHidden:,
+    and the fact that the parent content view reference must be retained.
+  - `ViewerHost` enum: Hides the distinction between standalone windows and
+    embedded views from the command/event routing logic. Callers use the
+    same `ViewerId` for both — they never need to know how the webview is
+    hosted.
+  - `open_embedded`: Hides EmbeddedView creation, webview attachment to the
+    child view, and ViewerEntry construction. Parallel structure to `open()`.
+  - `set_embedded_frame`/`set_embedded_hidden`: Hide ViewerHost match dispatch.
+    Callers pass a ViewerId; the method silently no-ops for standalone windows.
 
-- **Does any public function leak internal types?** No. `SetTheme` uses
-  `HashMap<String, String>` — no CSS-specific or DOM types leak into Rust.
+- **Have alternative interfaces been considered?**
+  Combined `open()` with a mode parameter (standalone vs embedded) was
+  considered and rejected — the parameter lists differ (standalone needs
+  title; embedded needs parent handle). Two separate entry points is cleaner
+  than a union of parameters.
 
-- **Does every function do one thing?** Yes. `handleSetTheme` applies tokens to
-  the document root. The body background sync is a natural secondary effect of
-  the same responsibility (making the window background match the theme).
+- **Does any public function leak internal types?** No. `ViewerHost` is
+  private. `EmbeddedView` is exported from vitrine-window but consumers
+  interact through `ViewerManager` methods — they never construct or hold
+  an `EmbeddedView` directly.
+
+- **Does every function do one thing?** Yes. `EmbeddedView::new` creates a
+  child view. `set_frame` repositions it. `set_hidden` toggles visibility.
+  `open_embedded` creates an embedded viewer. No "and" needed.
 
 - **Red Flags checked:**
-  - RF1 (Shallow Module): `handleSetTheme` is thin but appropriate — it is a leaf
-    handler in the command dispatch, not a standalone module.
-  - RF2 (Information Leakage): CSS property names (`--pf-*`) are chosen by the
-    caller, not dictated by the library. The library's CSS uses `var()` references
-    that consume whatever the caller sets.
-  - RF5 (Pass-through Method): `handleSetTheme` is not a pass-through — it does
-    real work (iterating tokens, calling setProperty, syncing body background).
-  - RF6 (Repetition): The `var(--pf-token, fallback)` pattern appears many times
-    in CSS. This is CSS's native theming mechanism, not code duplication.
+  - RF1 (Shallow Module): `EmbeddedView` is part of the deeper
+    `native_window` module (hides Cocoa lifecycle, raw-window-handle,
+    memory management). Not shallow on its own.
+  - RF4 (Overexposure): `ViewerHost` is private — not visible outside the
+    vitrine crate. `ViewerEntry` is private. Correct visibility.
+  - RF5 (Pass-Through): `set_embedded_frame` and `set_embedded_hidden` add
+    viewer lookup + ViewerHost match dispatch. Not pure forwarding.
+  - RF6 (Repetition): Viewer lookup pattern (`self.viewers.get(&id).ok_or(...)`)
+    appears 6 times. Same finding as Session 23 — one-liner, extracting would
+    be premature abstraction.
+  - RF11 (Vague Name): No vague names. `EmbeddedView` and `ViewerHost` are
+    specific and descriptive.
+  - RF12 (Hard to Describe): All types/functions can be described in one
+    sentence without "and".
 
 **No structural changes needed.**
 
@@ -49,17 +63,24 @@ updated with `var(--pf-*, fallback)` references),
 
 | Name | Context | Misunderstanding test | Verdict |
 |---|---|---|---|
-| `tokens` | `SetTheme { tokens }` | Could be confused with auth tokens? No — doc comment says "CSS custom property key-value pairs." The CSS context makes "tokens" unambiguous (design tokens is industry terminology). | Pass |
-| `handleSetTheme` | bridge.js function | Clear: handles the SetTheme command. | Pass |
-| `ApplySepiaTheme` | Message enum in basic_viewer.rs | Could imply saving/persisting the theme? No — "Apply" is standard UI terminology for immediate effect. | Pass |
+| `EmbeddedView` | Struct in native_window.rs | Could be confused with a conceptual view? No — "embedded" qualifies it as a child view physically embedded in a parent window. Parallels `NativeWindow`. | Pass |
+| `ViewerHost` | Private enum in lib.rs | Could be confused with a server host? No — the doc comment says "how the viewer's webview is hosted." Context of the viewer module makes it unambiguous. | Pass |
+| `_host` | Field in ViewerEntry | Underscore prefix signals "exists for drop-order side effect." Consistent with prior `_native_window` pattern. | Pass |
+| `open_embedded` | ViewerManager method | Clear: opens a viewer in embedded mode. Parallels `open()`. | Pass |
+| `set_embedded_frame` | ViewerManager method | "frame" is standard Cocoa/platform terminology for position+size rectangle. | Pass |
+| `set_embedded_hidden` | ViewerManager method | Mirrors NSView's `setHidden:`. Clear boolean operation. | Pass |
+| `set_frame` | EmbeddedView method | Standard Cocoa term. | Pass |
+| `set_hidden` | EmbeddedView method | Standard Cocoa term. `hidden` parameter reads as boolean assertion. | Pass |
+| `_parent_view` | Field in EmbeddedView (macOS) | Underscore prefix signals "retained for lifetime, not directly accessed." | Pass |
+| `OpenEmbedded` | Message variant in basic_viewer.rs | Clear: opens an embedded viewer. | Pass |
 
-**Banned words check:** No `get`, `data`, `process`, `handle` (except `handleSetTheme`
-which follows the existing `handleLoadTable`/`handleUpdateTableData` convention in
-bridge.js — consistent, not a violation).
+**Banned words check:** No `get`, `data`, `process`, `handle` used as names.
+`parent_handle` parameter in `EmbeddedView::new()` — "handle" here refers to
+a window handle (industry term), not a vague verb.
 
-**Scope proportionality:** All names are appropriately sized for their scope. `tokens`
-is a field name (narrow scope), short is fine. `handleSetTheme` matches the file's
-naming convention.
+**Scope proportionality:** Local variables (`parent_window`, `content_view`,
+`child_view`, `frame`) are appropriately short for their narrow scope.
+Public API names (`open_embedded`, `set_embedded_frame`) are fully qualified.
 
 **No renames needed.**
 
@@ -67,18 +88,29 @@ naming convention.
 
 **Comments reviewed:**
 
-- `handleSetTheme` JSDoc: Explains what it does and the body background sync.
+- `// SAFETY:` blocks in `EmbeddedView::new()`, `set_frame`, `set_hidden`,
+  `HasWindowHandle`, `Drop`: Each explains why the unsafe code is sound.
   Not restating code. Kept.
-- `SetTheme` doc comment: Explains when to send it, key format, and relationship
-  to Playfair design system. Decision comment about generic mechanism. Kept.
-- CSS comments (`/* AG Grid table — themed via Playfair tokens with dark fallbacks */`,
-  `/* Metadata panel (right sidebar) — themed */`, etc.): Updated existing comments
-  to note theming. Not restating code — these are section headers.
-- Inline `// Match window/body background to the primary surface` in bridge.js:
-  Explains the non-obvious decision to sync body background. Kept.
+- `// EmbeddedView holds Objective-C object pointers — same threading constraints
+  as NativeWindow.`: Explains why Send/Sync are not implemented. Decision
+  comment. Kept.
+- `// No-op: EmbeddedView cannot be constructed on this platform.` in non-macOS
+  stubs: Explains why the method body is empty. Not restating. Kept.
+- Section header comment in native_window.rs: Describes the EmbeddedView section.
+  Organizational, not restating code.
 
-**Guard clauses:** `handleSetTheme` has early return for missing tokens. Good.
+**Guard clauses:**
 
-**Nesting:** No nesting beyond 2 levels in any changed code.
+- `EmbeddedView::new()`: Four early returns for error cases (non-AppKit handle,
+  null parent window, null content view, null child view). Happy path at
+  lowest indentation. Good.
+- `open_embedded`: Uses `?` operator for early error return. Good.
+- `set_embedded_frame`/`set_embedded_hidden`: Early return via `?` for unknown
+  viewer. Good.
+
+**Nesting:** No nesting beyond 2 levels in any new code.
+
+**One function, one thing:** Every new function does exactly one thing at one
+level of abstraction.
 
 **No expression changes needed.**

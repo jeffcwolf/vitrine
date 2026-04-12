@@ -2622,3 +2622,157 @@ mutation-testable.
 - Undo/redo for resize/move (from Session 19)
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 25 — 2026-04-12
+
+**Scope:** Add `EmbeddedView` type and `open_embedded` method to Vitrine,
+enabling consuming apps to host a webview as a child view inside their
+own window rather than a separate standalone window. Fully backward
+compatible — the existing `NativeWindow` and `open()` are unchanged.
+
+**Entry state:** Session 24 complete. SetTheme command implemented.
+161 tests (vitrine-types), 76 tests (vitrine-server).
+
+**Exit state:** EmbeddedView and open_embedded API implemented:
+- `EmbeddedView` struct with macOS Cocoa implementation (new, set_frame,
+  set_hidden, Drop) and non-macOS error stub
+- `EmbeddedView` implements `HasWindowHandle` and `HasDisplayHandle`
+- `ViewerHost` private enum wrapping `NativeWindow` and `EmbeddedView`
+- `ViewerEntry._host` replaces `ViewerEntry.native_window`
+- `ViewerManager::open_embedded` creates child-view-hosted viewers
+- `ViewerManager::set_embedded_frame` and `set_embedded_hidden`
+- Existing `open()`, `set_window_position`, `set_window_size` unchanged
+- `basic_viewer.rs` has "Open Embedded" demo button (documents Iced
+  window handle limitation)
+- 3 new tests (1 non-macOS error, 2 `#[ignore]` ViewerManager tests)
+- 161 tests (vitrine-types, unchanged), 76 tests (vitrine-server, unchanged)
+
+### Decisions
+
+1. **`EmbeddedView` goes in `native_window.rs` alongside `NativeWindow`.**
+   Both types serve the same purpose (providing `HasWindowHandle` for wry
+   webview attachment) and share the Cocoa FFI pattern. The module name
+   `native_window` encompasses platform-native view/window creation.
+
+2. **`ViewerHost` is a private enum, not a public type.** Consumers
+   interact through `ViewerManager` methods and `ViewerId` — they never
+   need to know whether a viewer is standalone or embedded. The hosting
+   mechanism is an implementation detail hidden by the facade.
+
+3. **`_host` field name with underscore prefix.** Signals "exists primarily
+   for drop-order side effect" — the host is dropped last (after webview).
+   For `Window` variant, `set_window_position`/`set_window_size` access it
+   via pattern match. For `Embedded` variant, `set_embedded_frame`/
+   `set_embedded_hidden` access it. The underscore is a naming convention,
+   not a compiler directive for struct fields.
+
+4. **`open_embedded` takes `config.x`/`config.y` with `unwrap_or(0)`.**
+   Embedded views need a position within the parent window. When x/y are
+   `None` (the default), the view is placed at the parent's content view
+   origin (0, 0). This differs from standalone windows where `None` means
+   "center on screen."
+
+5. **Iced window handle access deferred.** Iced 0.14 does not directly
+   expose `HasWindowHandle` on its application windows. The `basic_viewer.rs`
+   "Open Embedded" button logs this limitation. Resolving it requires either
+   `iced::window::run_with_handle()` (if available in 0.14) or
+   platform-specific winit window access. Deferred to Crucible integration.
+
+6. **`set_embedded_frame`/`set_embedded_hidden` are no-ops for standalone
+   viewers.** Calling these on a viewer opened with `open()` returns `Ok(())`
+   silently. This is deliberate — the caller shouldn't need to track whether
+   a viewer is embedded or standalone to avoid errors.
+
+### Files Changed
+
+- `crates/vitrine-window/src/native_window.rs` — `EmbeddedView` struct with
+  macOS impl (new, set_frame, set_hidden, HasWindowHandle, HasDisplayHandle,
+  Drop) inside the `macos` module, plus matching non-macOS stub with error
+  constructor and no-op methods. Module doc updated to mention both types.
+  3 new tests (1 non-macOS error, 2 macOS compile-time trait checks).
+- `crates/vitrine-window/src/lib.rs` — `pub use native_window::EmbeddedView`
+- `crates/vitrine/Cargo.toml` — added `raw-window-handle` dependency for
+  `open_embedded` generic constraint
+- `crates/vitrine/src/lib.rs` — `ViewerHost` enum, `ViewerEntry._host` field
+  replacing `native_window`, `open_embedded`, `set_embedded_frame`,
+  `set_embedded_hidden` on `ViewerManager`. `set_window_position` and
+  `set_window_size` updated to match on `ViewerHost::Window`. 2 new
+  `#[ignore]` tests for unknown viewer errors.
+- `crates/vitrine/examples/basic_viewer.rs` — `OpenEmbedded` message,
+  handler with Iced handle limitation comment, "Open Embedded" button
+- `ARCHITECTURE.md` — `EmbeddedView` added to vitrine-window API stubs,
+  `open_embedded`/`set_embedded_frame`/`set_embedded_hidden` added to
+  ViewerManager stubs, Information Hiding Inventory updated for
+  vitrine-window (embedded view lifecycle) and vitrine (ViewerHost enum)
+- `REFACTOR-EVIDENCE.md` — Session 25 three-pass evidence
+- `process/SESSION-025.md` — process log
+
+### Quality Gates
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --check` | PASS |
+| `cargo clippy -p vitrine-types -p vitrine-server -- -D warnings` | PASS |
+| `cargo test -p vitrine-types` | PASS (161 tests) |
+| `cargo test -p vitrine-server` | PASS (76 tests) |
+| `RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server` | PASS |
+
+Note: vitrine-window and vitrine cannot compile without webkit2gtk. Only
+vitrine-types and vitrine-server tests run in CI.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are Cocoa FFI wrappers (untestable
+without macOS display), a private enum, and facade methods with viewer lookup.
+No complex logic to mutate.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-window/src/native_window.rs`
+  (new `EmbeddedView` macOS impl + non-macOS stub), `crates/vitrine/src/lib.rs`
+  (`ViewerHost` enum, 3 new methods, field rename), `crates/vitrine/examples/
+  basic_viewer.rs` (new message + button)
+- All 13 Red Flags checked. No violations found.
+- RF1: `EmbeddedView` is part of deeper `native_window` module — hides Cocoa
+  lifecycle, raw-window-handle, memory management. Not shallow.
+- RF4: `ViewerHost` is private. Correct visibility.
+- RF5: `set_embedded_frame`/`set_embedded_hidden` add viewer lookup + match
+  dispatch — not pure pass-through.
+- RF6: Viewer lookup pattern appears 6 times — one-liner, same finding as
+  Session 23. Not worth extracting yet.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 10 new names reviewed (EmbeddedView, ViewerHost, _host, open_embedded,
+  set_embedded_frame, set_embedded_hidden, set_frame, set_hidden,
+  _parent_view, OpenEmbedded)
+- All pass misunderstanding test. No banned words. Scope-proportionality OK.
+- No renames needed.
+
+### Docs Review
+
+- All new Rust pub items have doc comments. `RUSTDOCFLAGS="-D missing_docs"`
+  passes for vitrine-types and vitrine-server.
+- Doc comments describe contracts (coordinate system, error conditions,
+  platform behavior), not implementations.
+- Module doc for `native_window` updated to describe both `NativeWindow` and
+  `EmbeddedView`.
+- No doctests — embedded view code requires macOS platform with display.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, verify existing functionality unchanged
+- Iced window handle access for `open_embedded` — Iced 0.14 does not expose
+  `HasWindowHandle`; requires resolution in Crucible integration session
+- Non-macOS EmbeddedView implementation (Windows/Linux)
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)

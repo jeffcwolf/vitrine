@@ -233,6 +233,31 @@ impl ViewerHandle {
     pub fn close(self);
 }
 
+/// A child NSView embedded within an existing window's content view.
+///
+/// Unlike `NativeWindow` which creates a standalone NSWindow, `EmbeddedView`
+/// creates a bare NSView and adds it as a subview of the parent window's
+/// content view. The webview renders inside this child view.
+pub struct EmbeddedView { /* ... */ }
+
+impl EmbeddedView {
+    /// Create an embedded view as a child of the given window.
+    ///
+    /// The child view is created at `(x, y)` relative to the parent's
+    /// content view origin with the given dimensions.
+    pub fn new(
+        parent_handle: &impl HasWindowHandle,
+        x: i32, y: i32,
+        width: u32, height: u32,
+    ) -> Result<Self, WindowError>;
+
+    /// Reposition and resize the embedded view within its parent.
+    pub fn set_frame(&self, x: i32, y: i32, width: u32, height: u32);
+
+    /// Show or hide the embedded view.
+    pub fn set_hidden(&self, hidden: bool);
+}
+
 /// Errors from viewer window operations.
 pub enum WindowError {
     /// The native webview could not be created.
@@ -371,6 +396,30 @@ impl ViewerManager {
     /// Returns `Err(UnknownViewer)` if the viewer ID does not correspond
     /// to an open window.
     pub fn set_window_size(&mut self, id: ViewerId, width: u32, height: u32) -> Result<(), VitrineError>;
+
+    /// Open a viewer embedded as a child view within an existing window.
+    ///
+    /// The webview renders inside the host window. Returns the same ViewerId
+    /// used for commands and events — all ViewerCommand/ViewerEvent types
+    /// work identically for embedded and standalone viewers.
+    pub fn open_embedded<W: HasWindowHandle>(
+        &mut self, parent: &W, config: ViewerConfig,
+    ) -> Result<ViewerId, VitrineError>;
+
+    /// Reposition and resize an embedded viewer within its parent window.
+    ///
+    /// No-op if the viewer was opened with `open()` (standalone).
+    pub fn set_embedded_frame(
+        &mut self, id: ViewerId,
+        x: i32, y: i32, width: u32, height: u32,
+    ) -> Result<(), VitrineError>;
+
+    /// Show or hide an embedded viewer.
+    ///
+    /// No-op if the viewer was opened with `open()` (standalone).
+    pub fn set_embedded_hidden(
+        &mut self, id: ViewerId, hidden: bool,
+    ) -> Result<(), VitrineError>;
 }
 
 /// Errors from the Vitrine facade.
@@ -393,9 +442,9 @@ pub enum VitrineError {
 | Crate | Hides |
 |---|---|
 | vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol, table column type mapping to AG Grid filter identifiers, TableColumnState as a snapshot type decoupled from AG Grid's internal column state representation |
-| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems, drawing mode state machine (gesture tracking, minimum-size filtering, overlay creation, id generation), overlay deletion mechanics (right-click hit testing, keyboard shortcut handling, selected-overlay tracking), CSS custom property application via `SetTheme` (DOM `setProperty` calls, body background synchronization, `var(--pf-*, fallback)` cascade to AG Grid, metadata panel, controls panel, and status bar). The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
+| vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems, drawing mode state machine (gesture tracking, minimum-size filtering, overlay creation, id generation), overlay deletion mechanics (right-click hit testing, keyboard shortcut handling, selected-overlay tracking), CSS custom property application via `SetTheme` (DOM `setProperty` calls, body background synchronization, `var(--pf-*, fallback)` cascade to AG Grid, metadata panel, controls panel, and status bar), embedded view lifecycle (NSView creation, subview attachment, frame repositioning, visibility toggling, cleanup via `removeFromSuperview`). The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
 | vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing, AG Grid Community JS vendoring and asset serving |
-| vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |
+| vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface, `ViewerHost` enum abstracting standalone windows vs embedded views (callers use the same `ViewerId` for both) |
 
 Note: `vitrine-types` is the shallowest crate. Its existence is justified by the dependency graph (it breaks a cycle between `vitrine-window` and `vitrine-server`), not by depth.
 
