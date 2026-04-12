@@ -307,7 +307,7 @@ pub struct TableRow {
 ///
 /// Controls row height, row numbering, selection mode, inline editing,
 /// and frozen (pinned) columns. Passed as part of a `LoadTable` command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TableConfig {
     /// Row height in pixels. `None` uses AG Grid's default.
     pub row_height: Option<u32>,
@@ -320,18 +320,6 @@ pub struct TableConfig {
     /// Number of leading columns to pin (freeze) on the left.
     /// `None` means no pinned columns.
     pub frozen_columns: Option<u32>,
-}
-
-impl Default for TableConfig {
-    fn default() -> Self {
-        Self {
-            row_height: None,
-            show_row_numbers: false,
-            enable_multi_select: false,
-            enable_inline_edit: false,
-            frozen_columns: None,
-        }
-    }
 }
 
 /// Commands sent from the Iced app to a viewer window via the IPC bridge.
