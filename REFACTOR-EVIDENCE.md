@@ -1,99 +1,91 @@
-# REFACTOR-EVIDENCE.md — Session 22
+# REFACTOR-EVIDENCE.md — Session 23
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (new `TableColumnState` struct,
-`SetColumnVisibility` command variant, `TableColumnsChanged` event variant),
-`assets/bridge.js` (new `emitTableColumnsChanged` function, `onCellValueChanged`,
-`onSelectionChanged`, `onColumnVisible`, `onColumnResized` callbacks,
-`SetColumnVisibility` command handler), `assets/viewer.css` (AG Grid theme
-overrides), `crates/vitrine/examples/basic_viewer.rs` (editable column,
-multi-select, toggle column button, event logging).
+**Examined:** `crates/vitrine-window/src/native_window.rs` (new `set_position`
+and `set_size` methods on macOS `NativeWindow` impl, plus non-macOS stubs),
+`crates/vitrine/src/lib.rs` (new `set_window_position` and `set_window_size`
+methods on `ViewerManager`, renamed `_native_window` to `native_window` in
+`ViewerEntry`), `crates/vitrine/examples/basic_viewer.rs` (new `MoveWindow`
+message and button).
 
 **Design Process Checklist (Part III):**
 
 - **What complexity does each new function hide?**
-  - `emitTableColumnsChanged` (JS): Reads AG Grid's `getColumnState()` internal
-    format (array of column state objects with colId, hide, width, sort, etc.),
-    maps it to Vitrine's `TableColumnState` (column_id, visible, width), and
-    sends a `TableColumnsChanged` event. Callers (onColumnVisible, onColumnResized)
-    call one function without knowing AG Grid's state format.
-  - `SetColumnVisibility` handler: 3-line handler delegates to
-    `_gridApi.setColumnsVisible()`. AG Grid's `onColumnVisible` callback fires
-    automatically, which calls `emitTableColumnsChanged` — no conjoined-method
-    anti-pattern.
-  - `onCellValueChanged` callback: Compares old/new values, extracts `_rowId`
-    and field name from AG Grid's event object, sends `TableCellEdited`.
-  - `onSelectionChanged` callback: Reads selected rows via `getSelectedRows()`,
-    extracts `_rowId` from each, sends `TableSelectionChanged`.
-  - `onColumnResized` callback: Filters on `event.finished` to avoid emitting
-    during drag. Only sends one event per resize operation.
+  - `NativeWindow::set_position` (macOS): Hides Cocoa FFI — `NSPoint` construction,
+    `setFrameOrigin_` call, unsafe block. Caller passes i32 coordinates.
+  - `NativeWindow::set_size` (macOS): Hides Cocoa FFI — `NSSize` construction,
+    `setContentSize_` call, unsafe block. Caller passes u32 dimensions.
+  - `ViewerManager::set_window_position`: Hides viewer lookup by ID, error
+    conversion, and delegation to `NativeWindow`. Follows same pattern as
+    existing `send()` and `close()`.
+  - `ViewerManager::set_window_size`: Same pattern as `set_window_position`.
 
-- **Can any module be deepened?** No. The new Rust types are vocabulary types
-  in `vitrine-types` (shallow by design, ADR-001). The JS handlers each do one
-  thing and hide AG Grid internals behind Vitrine's event format.
+- **Can any module be deepened?** No. The new methods are thin wrappers over
+  Cocoa FFI, which is appropriate — the depth lives in `NativeWindow` as a whole
+  (hiding NSWindow lifecycle, raw-window-handle trait implementations, Cocoa memory
+  management, and now repositioning/resizing). Individual methods are intentionally
+  minimal; aggregating them into NativeWindow is what provides depth.
+
+- **Can any abstraction be removed?** No. Each method corresponds to a single
+  platform operation. No unnecessary abstractions were introduced.
+
+- **Does any function do more than one thing?** No. Each method does exactly one
+  thing: reposition or resize.
 
 - **Red Flags checked:**
-  - RF1 (Shallow Module): All new code adds genuine behavior — not shallow wrappers.
-  - RF2 (Information Leakage): AG Grid internals (`getColumnState`, `setColumnsVisible`,
-    `getSelectedRows`) contained in bridge.js only. Rust types use Vitrine's own
-    vocabulary (`column_id`, not `colId`; `visible`, not `!hide`).
-  - RF5 (Pass-Through Method): No pass-through methods. `emitTableColumnsChanged`
-    transforms data before sending.
-  - RF6 (Repetition): `emitTableColumnsChanged` is called from two places
-    (onColumnVisible, onColumnResized) — eliminates what would otherwise be
-    duplicated column-state-reading logic.
-  - RF11 (Vague Name): No vague names. All names specific.
-  - RF12 (Hard to Describe): All functions describable without "and".
+  - RF1 (Shallow Module): Methods are individually thin but part of the deeper
+    NativeWindow module. Acceptable — same pattern as existing `new()`.
+  - RF2 (Information Leakage): No internal types leak. Cocoa types (`NSPoint`,
+    `NSSize`, `id`) stay inside the unsafe blocks.
+  - RF3 (Temporal Decomposition): No sequence dependency between set_position
+    and set_size. Either can be called independently.
+  - RF4 (Overexposure): No new public fields. Methods accept primitives.
+  - RF5 (Pass-Through Methods): ViewerManager methods add viewer ID lookup and
+    error handling — not pure pass-through.
+  - RF6 (Repetition): set_position and set_size share the lookup pattern with
+    send() and close(). The lookup is one line and extracting it would be
+    over-abstracting (premature generic).
+  - RF7 (Special-General Mixture): N/A — no mixing.
+  - RF8 (Conjoined Methods): set_position and set_size are independent.
+  - RF9 (Comment Repeats Code): SAFETY comments explain why, not what.
+  - RF10 (Impl Docs Contaminates Interface): Doc comments describe contracts.
+  - RF11 (Vague Name): set_position, set_size are standard and unambiguous.
+  - RF12 (Hard to Describe): Each method is trivially describable.
+  - RF13 (Nonobvious Code): Unsafe blocks are justified with SAFETY comments.
 
-**Finding:** No Red Flags. No structural changes needed.
+**No Red Flags found.**
 
 ## Pass 2 — ARC names (surface)
 
-**Names reviewed:** TableColumnState, column_id, visible, width,
-SetColumnVisibility, TableColumnsChanged, emitTableColumnsChanged,
-onCellValueChanged, onSelectionChanged, onColumnVisible, onColumnResized,
-language_column_visible, ToggleLanguageColumn.
+**New names reviewed:**
 
-**Misunderstanding test:**
-- `TableColumnState` — could "state" be confused with "stateful component"? No,
-  in context of `TableColumnsChanged { columns: Vec<TableColumnState> }` it is
-  clearly a snapshot of column properties. Matches Vitrine pattern (data struct
-  inside an event).
-- `emitTableColumnsChanged` — "emit" + event name. Could be confused with
-  defining the event? No, "emit" consistently means "send" in this codebase
-  (sendEvent is the underlying call). Follows JS event-emitter convention.
-- `language_column_visible` — boolean, affirmative name. Clear in context of
-  the example app's toggle button.
+| Name | Misunderstanding test | Verdict |
+|---|---|---|
+| `set_position` | Could mean "set cursor position"? No — it's on NativeWindow, clearly window position. | Pass |
+| `set_size` | Could mean "set file size"? No — on NativeWindow, clearly window size. | Pass |
+| `set_window_position` | "set_window" + "position" — unambiguous. The "window" prefix distinguishes from viewport position. | Pass |
+| `set_window_size` | Same pattern. Unambiguous. | Pass |
+| `MoveWindow` | Iced message variant. "Move" could imply animation but the handler calls `set_window_position` which is instant. Acceptable for example code. | Pass |
+| `native_window` (field rename from `_native_window`) | Removing underscore prefix because field is now accessed. Standard Rust convention. | Pass |
 
-**Banned words check:** No banned words found. "handle" appears in existing
-function names (handleLoadTable convention) but not in new code.
+- No banned words (get, process, handle, check, data, info, item, flag).
+- Scope-proportionality: method names are proportional — short names for
+  short-scoped operations on a well-typed receiver.
+- Boolean naming: N/A — no new booleans.
 
-**Scope-proportionality:** Field names (column_id, visible, width) are short,
-appropriate for struct scope. Function names (emitTableColumnsChanged) are
-descriptive, appropriate for module scope.
-
-**Finding:** No naming changes needed. All names pass misunderstanding test.
+**No naming issues found.**
 
 ## Pass 3 — ARC expression (surface)
 
-**Comments audited:**
-- No comments in new code restate what the code does.
-- Doc comments on `TableColumnState`, `SetColumnVisibility`, `TableColumnsChanged`
-  describe contracts (what the type represents, when the event is emitted) not
-  implementation details.
-- JSDoc on `emitTableColumnsChanged` describes what it does and when it's called.
+- **Comments that restate code:** None found. SAFETY comments explain why the
+  unsafe call is valid, not what it does.
+- **Decision comments:** The coordinate system convention (macOS bottom-left
+  origin) is documented in the doc comment. The "no-op on unsupported platforms"
+  behavior is documented.
+- **Guard clauses:** Both ViewerManager methods use early-return with `?` for
+  the unknown-viewer case — happy path at lowest indentation.
+- **One function, one thing:** Each method does exactly one thing.
+- **Complex boolean conditions:** None.
 
-**Guard clauses:**
-- `emitTableColumnsChanged`: `if (!_gridApi) return;` — early return at top, correct.
-- `onColumnResized`: `if (event.finished)` — guard ensures only final resize
-  emits an event. AG Grid fires many events during column drag.
-- `onCellValueChanged`: `if (event.oldValue !== event.newValue)` — guard avoids
-  spurious events when a cell edit is committed without changes.
-
-**Control flow:**
-- No nested conditions that could be flattened.
-- No complex boolean expressions requiring named explaining variables.
-- Each callback function does one thing at one level of abstraction.
-
-**Finding:** No expression changes needed.
+**No expression issues found.**

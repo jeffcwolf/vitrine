@@ -357,6 +357,19 @@ impl ViewerManager {
 
     /// The port the local HTTP server is listening on.
     pub fn server_port(&self) -> u16;
+
+    /// Reposition an open viewer window on screen.
+    ///
+    /// Coordinates use the platform's native coordinate system (macOS:
+    /// bottom-left origin). Returns `Err(UnknownViewer)` if the viewer
+    /// ID does not correspond to an open window.
+    pub fn set_window_position(&mut self, id: ViewerId, x: i32, y: i32) -> Result<(), VitrineError>;
+
+    /// Resize an open viewer window's content area.
+    ///
+    /// Returns `Err(UnknownViewer)` if the viewer ID does not correspond
+    /// to an open window.
+    pub fn set_window_size(&mut self, id: ViewerId, width: u32, height: u32) -> Result<(), VitrineError>;
 }
 
 /// Errors from the Vitrine facade.

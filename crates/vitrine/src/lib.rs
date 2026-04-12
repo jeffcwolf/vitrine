@@ -45,8 +45,9 @@ struct ViewerEntry {
     handle: vitrine_window::ViewerHandle,
     /// GUI-thread webview component — dropped before `_native_window`.
     viewer_window: vitrine_window::ViewerWindow,
-    /// Kept alive to prevent native window destruction — dropped last.
-    _native_window: vitrine_window::NativeWindow,
+    /// Platform-native window — dropped last to prevent destruction
+    /// before the webview is released.
+    native_window: vitrine_window::NativeWindow,
 }
 
 /// Errors from the Vitrine facade.
@@ -128,7 +129,7 @@ impl ViewerManager {
             ViewerEntry {
                 handle,
                 viewer_window,
-                _native_window: native_window,
+                native_window,
             },
         );
 
@@ -203,6 +204,53 @@ impl ViewerManager {
     pub fn server_port(&self) -> u16 {
         self.server_port
     }
+
+    /// Reposition an open viewer window on screen.
+    ///
+    /// Coordinates use the platform's native coordinate system (macOS:
+    /// bottom-left origin). On unsupported platforms the call is a no-op
+    /// on the window side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VitrineError::UnknownViewer`] if `id` does not correspond
+    /// to an open window.
+    pub fn set_window_position(
+        &mut self,
+        id: ViewerId,
+        x: i32,
+        y: i32,
+    ) -> Result<(), VitrineError> {
+        let entry = self
+            .viewers
+            .get(&id)
+            .ok_or(VitrineError::UnknownViewer(id))?;
+        entry.native_window.set_position(x, y);
+        Ok(())
+    }
+
+    /// Resize an open viewer window's content area.
+    ///
+    /// The title bar (if present) is not included in the height. On
+    /// unsupported platforms the call is a no-op on the window side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VitrineError::UnknownViewer`] if `id` does not correspond
+    /// to an open window.
+    pub fn set_window_size(
+        &mut self,
+        id: ViewerId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), VitrineError> {
+        let entry = self
+            .viewers
+            .get(&id)
+            .ok_or(VitrineError::UnknownViewer(id))?;
+        entry.native_window.set_size(width, height);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -252,5 +300,49 @@ mod tests {
         );
         let msg = err.to_string();
         assert!(msg.contains("window error"), "got: {msg}");
+    }
+
+    // Window position/size tests require a running ViewerManager, which
+    // needs a platform display (macOS) and a running server. Marked
+    // #[ignore] for CI environments without a display server.
+
+    #[test]
+    #[ignore = "requires platform display and running server"]
+    fn set_window_position_unknown_viewer_returns_error() {
+        let mut mgr = ViewerManager::new(vitrine_server::ServerConfig {
+            image_directory: std::path::PathBuf::from("."),
+            cache_dir: None,
+        })
+        .expect("server should start");
+
+        let bogus_id = ViewerId(9999);
+        let result = mgr.set_window_position(bogus_id, 100, 200);
+        match result {
+            Err(VitrineError::UnknownViewer(id)) => {
+                assert_eq!(id, bogus_id, "error should carry the bogus id");
+            }
+            other => panic!("expected UnknownViewer error, got: {other:?}"),
+        }
+        mgr.shutdown();
+    }
+
+    #[test]
+    #[ignore = "requires platform display and running server"]
+    fn set_window_size_unknown_viewer_returns_error() {
+        let mut mgr = ViewerManager::new(vitrine_server::ServerConfig {
+            image_directory: std::path::PathBuf::from("."),
+            cache_dir: None,
+        })
+        .expect("server should start");
+
+        let bogus_id = ViewerId(9999);
+        let result = mgr.set_window_size(bogus_id, 800, 600);
+        match result {
+            Err(VitrineError::UnknownViewer(id)) => {
+                assert_eq!(id, bogus_id, "error should carry the bogus id");
+            }
+            other => panic!("expected UnknownViewer error, got: {other:?}"),
+        }
+        mgr.shutdown();
     }
 }
