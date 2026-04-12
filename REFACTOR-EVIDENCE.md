@@ -1,91 +1,84 @@
-# REFACTOR-EVIDENCE.md — Session 23
+# REFACTOR-EVIDENCE.md — Session 24
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-window/src/native_window.rs` (new `set_position`
-and `set_size` methods on macOS `NativeWindow` impl, plus non-macOS stubs),
-`crates/vitrine/src/lib.rs` (new `set_window_position` and `set_window_size`
-methods on `ViewerManager`, renamed `_native_window` to `native_window` in
-`ViewerEntry`), `crates/vitrine/examples/basic_viewer.rs` (new `MoveWindow`
-message and button).
+**Examined:** `crates/vitrine-types/src/lib.rs` (changed `SetTheme` variant from
+`{ theme: String }` to `{ tokens: HashMap<String, String> }`), `assets/bridge.js`
+(new `handleSetTheme` function, new `SetTheme` case in `handleCommand` switch),
+`assets/viewer.css` (AG Grid, metadata panel, controls panel, status bar CSS
+updated with `var(--pf-*, fallback)` references),
+`crates/vitrine/examples/basic_viewer.rs` (new `ApplySepiaTheme` message + button).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does each new function hide?**
-  - `NativeWindow::set_position` (macOS): Hides Cocoa FFI — `NSPoint` construction,
-    `setFrameOrigin_` call, unsafe block. Caller passes i32 coordinates.
-  - `NativeWindow::set_size` (macOS): Hides Cocoa FFI — `NSSize` construction,
-    `setContentSize_` call, unsafe block. Caller passes u32 dimensions.
-  - `ViewerManager::set_window_position`: Hides viewer lookup by ID, error
-    conversion, and delegation to `NativeWindow`. Follows same pattern as
-    existing `send()` and `close()`.
-  - `ViewerManager::set_window_size`: Same pattern as `set_window_position`.
+- **What complexity does each new function/change hide?**
+  - `SetTheme { tokens }`: Hides CSS custom property application. The consuming app
+    sends a HashMap of key-value pairs — it does not need to know about
+    `document.documentElement.style.setProperty`, body background synchronization,
+    or how AG Grid consumes CSS variables.
+  - `handleSetTheme` in bridge.js: Hides the DOM API for setting CSS custom
+    properties and the body background synchronization. Single entry point for
+    theme application.
+  - CSS `var(--pf-*, fallback)` pattern: Hides the theming mechanism from the
+    layout/sizing CSS. Without `SetTheme`, fallback values produce the same dark
+    theme as before — zero visual regression.
 
-- **Can any module be deepened?** No. The new methods are thin wrappers over
-  Cocoa FFI, which is appropriate — the depth lives in `NativeWindow` as a whole
-  (hiding NSWindow lifecycle, raw-window-handle trait implementations, Cocoa memory
-  management, and now repositioning/resizing). Individual methods are intentionally
-  minimal; aggregating them into NativeWindow is what provides depth.
+- **Does any public function leak internal types?** No. `SetTheme` uses
+  `HashMap<String, String>` — no CSS-specific or DOM types leak into Rust.
 
-- **Can any abstraction be removed?** No. Each method corresponds to a single
-  platform operation. No unnecessary abstractions were introduced.
-
-- **Does any function do more than one thing?** No. Each method does exactly one
-  thing: reposition or resize.
+- **Does every function do one thing?** Yes. `handleSetTheme` applies tokens to
+  the document root. The body background sync is a natural secondary effect of
+  the same responsibility (making the window background match the theme).
 
 - **Red Flags checked:**
-  - RF1 (Shallow Module): Methods are individually thin but part of the deeper
-    NativeWindow module. Acceptable — same pattern as existing `new()`.
-  - RF2 (Information Leakage): No internal types leak. Cocoa types (`NSPoint`,
-    `NSSize`, `id`) stay inside the unsafe blocks.
-  - RF3 (Temporal Decomposition): No sequence dependency between set_position
-    and set_size. Either can be called independently.
-  - RF4 (Overexposure): No new public fields. Methods accept primitives.
-  - RF5 (Pass-Through Methods): ViewerManager methods add viewer ID lookup and
-    error handling — not pure pass-through.
-  - RF6 (Repetition): set_position and set_size share the lookup pattern with
-    send() and close(). The lookup is one line and extracting it would be
-    over-abstracting (premature generic).
-  - RF7 (Special-General Mixture): N/A — no mixing.
-  - RF8 (Conjoined Methods): set_position and set_size are independent.
-  - RF9 (Comment Repeats Code): SAFETY comments explain why, not what.
-  - RF10 (Impl Docs Contaminates Interface): Doc comments describe contracts.
-  - RF11 (Vague Name): set_position, set_size are standard and unambiguous.
-  - RF12 (Hard to Describe): Each method is trivially describable.
-  - RF13 (Nonobvious Code): Unsafe blocks are justified with SAFETY comments.
+  - RF1 (Shallow Module): `handleSetTheme` is thin but appropriate — it is a leaf
+    handler in the command dispatch, not a standalone module.
+  - RF2 (Information Leakage): CSS property names (`--pf-*`) are chosen by the
+    caller, not dictated by the library. The library's CSS uses `var()` references
+    that consume whatever the caller sets.
+  - RF5 (Pass-through Method): `handleSetTheme` is not a pass-through — it does
+    real work (iterating tokens, calling setProperty, syncing body background).
+  - RF6 (Repetition): The `var(--pf-token, fallback)` pattern appears many times
+    in CSS. This is CSS's native theming mechanism, not code duplication.
 
-**No Red Flags found.**
+**No structural changes needed.**
 
 ## Pass 2 — ARC names (surface)
 
 **New names reviewed:**
 
-| Name | Misunderstanding test | Verdict |
-|---|---|---|
-| `set_position` | Could mean "set cursor position"? No — it's on NativeWindow, clearly window position. | Pass |
-| `set_size` | Could mean "set file size"? No — on NativeWindow, clearly window size. | Pass |
-| `set_window_position` | "set_window" + "position" — unambiguous. The "window" prefix distinguishes from viewport position. | Pass |
-| `set_window_size` | Same pattern. Unambiguous. | Pass |
-| `MoveWindow` | Iced message variant. "Move" could imply animation but the handler calls `set_window_position` which is instant. Acceptable for example code. | Pass |
-| `native_window` (field rename from `_native_window`) | Removing underscore prefix because field is now accessed. Standard Rust convention. | Pass |
+| Name | Context | Misunderstanding test | Verdict |
+|---|---|---|---|
+| `tokens` | `SetTheme { tokens }` | Could be confused with auth tokens? No — doc comment says "CSS custom property key-value pairs." The CSS context makes "tokens" unambiguous (design tokens is industry terminology). | Pass |
+| `handleSetTheme` | bridge.js function | Clear: handles the SetTheme command. | Pass |
+| `ApplySepiaTheme` | Message enum in basic_viewer.rs | Could imply saving/persisting the theme? No — "Apply" is standard UI terminology for immediate effect. | Pass |
 
-- No banned words (get, process, handle, check, data, info, item, flag).
-- Scope-proportionality: method names are proportional — short names for
-  short-scoped operations on a well-typed receiver.
-- Boolean naming: N/A — no new booleans.
+**Banned words check:** No `get`, `data`, `process`, `handle` (except `handleSetTheme`
+which follows the existing `handleLoadTable`/`handleUpdateTableData` convention in
+bridge.js — consistent, not a violation).
 
-**No naming issues found.**
+**Scope proportionality:** All names are appropriately sized for their scope. `tokens`
+is a field name (narrow scope), short is fine. `handleSetTheme` matches the file's
+naming convention.
+
+**No renames needed.**
 
 ## Pass 3 — ARC expression (surface)
 
-- **Comments that restate code:** None found. SAFETY comments explain why the
-  unsafe call is valid, not what it does.
-- **Decision comments:** The coordinate system convention (macOS bottom-left
-  origin) is documented in the doc comment. The "no-op on unsupported platforms"
-  behavior is documented.
-- **Guard clauses:** Both ViewerManager methods use early-return with `?` for
-  the unknown-viewer case — happy path at lowest indentation.
-- **One function, one thing:** Each method does exactly one thing.
-- **Complex boolean conditions:** None.
+**Comments reviewed:**
 
-**No expression issues found.**
+- `handleSetTheme` JSDoc: Explains what it does and the body background sync.
+  Not restating code. Kept.
+- `SetTheme` doc comment: Explains when to send it, key format, and relationship
+  to Playfair design system. Decision comment about generic mechanism. Kept.
+- CSS comments (`/* AG Grid table — themed via Playfair tokens with dark fallbacks */`,
+  `/* Metadata panel (right sidebar) — themed */`, etc.): Updated existing comments
+  to note theming. Not restating code — these are section headers.
+- Inline `// Match window/body background to the primary surface` in bridge.js:
+  Explains the non-obvious decision to sync body background. Kept.
+
+**Guard clauses:** `handleSetTheme` has early return for missing tokens. Good.
+
+**Nesting:** No nesting beyond 2 levels in any changed code.
+
+**No expression changes needed.**

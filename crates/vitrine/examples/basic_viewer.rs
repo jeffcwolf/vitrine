@@ -52,6 +52,7 @@ enum Message {
     ToggleControls,
     LoadTable,
     ToggleLanguageColumn,
+    ApplySepiaTheme,
     MoveWindow,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
@@ -120,6 +121,22 @@ impl App {
                     "Toggled language column: visible={}",
                     self.language_column_visible
                 ));
+            }
+            Message::ApplySepiaTheme => {
+                let mut tokens = std::collections::HashMap::new();
+                tokens.insert("--pf-surface-primary".into(), "#f5f0e8".into());
+                tokens.insert("--pf-surface-secondary".into(), "#faf5f0".into());
+                tokens.insert("--pf-surface-tertiary".into(), "#eee5db".into());
+                tokens.insert("--pf-text-primary".into(), "#26211e".into());
+                tokens.insert("--pf-text-secondary".into(), "#5c534a".into());
+                tokens.insert("--pf-text-tertiary".into(), "#8a7f74".into());
+                tokens.insert("--pf-surface-hover".into(), "#ded6c9".into());
+                tokens.insert("--pf-border-default".into(), "#ded6c9".into());
+                tokens.insert("--pf-border-divider".into(), "#eee5db".into());
+                tokens.insert("--pf-action-primary".into(), "#8c6d63".into());
+                tokens.insert("--pf-surface-selected".into(), "#9e806d".into());
+                self.send_to_viewer(ViewerCommand::SetTheme { tokens });
+                self.event_log.push("Applied Sepia theme tokens".into());
             }
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
@@ -246,6 +263,7 @@ impl App {
             button("Controls").on_press(Message::ToggleControls),
             button("Load Table").on_press(Message::LoadTable),
             button("Toggle Column").on_press(Message::ToggleLanguageColumn),
+            button("Sepia Theme").on_press(Message::ApplySepiaTheme),
             button("Move Window").on_press(Message::MoveWindow),
             button("Close").on_press(Message::CloseViewer),
         ]

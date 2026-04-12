@@ -2501,3 +2501,124 @@ two facade methods with viewer lookup. No complex logic to mutate.
 - Undo/redo for resize/move (from Session 19)
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 24 — 2026-04-12
+
+**Scope:** Add `SetTheme` command to Vitrine that applies CSS custom
+properties to the document root, plus update viewer.css to map `--pf-*`
+tokens to AG Grid's `--ag-*` variables with dark-theme fallbacks.
+
+**Entry state:** Session 23 complete. Window position/size methods
+implemented. 161 tests (vitrine-types), 76 tests (vitrine-server).
+
+**Exit state:** SetTheme command implemented end-to-end:
+- `SetTheme { tokens: HashMap<String, String> }` replaces prior
+  `SetTheme { theme: String }` placeholder
+- `handleSetTheme` in bridge.js applies tokens to `document.documentElement`
+  and syncs body background
+- AG Grid CSS uses `var(--pf-*, fallback)` — 14 color properties themed
+- Metadata panel, controls panel, status bar CSS themed with `--pf-*` tokens
+- `basic_viewer.rs` "Sepia Theme" button sends 11 Playfair tokens
+- 161 tests (vitrine-types, +2 new), 76 tests (vitrine-server, unchanged)
+
+### Decisions
+
+1. **Changed SetTheme from `{ theme: String }` to `{ tokens: HashMap<String, String> }`.** The prior variant was a placeholder with no JavaScript
+   handler. The tokens-based API is the proper implementation — it allows the
+   consuming app to send arbitrary CSS custom properties, making the theming
+   mechanism design-system-agnostic. This is a breaking change to an
+   unused/non-functional variant.
+
+2. **`theme_overrides` on TableConfig does not exist.** The task mentioned
+   soft-deprecating it from a prior fix, but it was never implemented. Step
+   skipped — no action needed.
+
+3. **Fallback values in CSS match the prior hardcoded values.** Without
+   `SetTheme`, the viewer renders identically to before — zero visual
+   regression. The fallbacks serve as the default dark theme.
+
+4. **Added `--pf-text-secondary` and `--pf-text-tertiary` tokens to the
+   sepia example.** The task specified 9 tokens; the example uses 11 to cover
+   the metadata panel's secondary text colors (`metadata-key`,
+   `metadata-section-heading`) and the status bar's tertiary text color.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — `SetTheme` variant changed from
+  `{ theme: String }` to `{ tokens: HashMap<String, String> }`, added
+  `std::collections::HashMap` import, 3 tests (1 updated, 2 new)
+- `assets/bridge.js` — new `handleSetTheme` function, new `SetTheme` case
+  in `handleCommand` switch
+- `assets/viewer.css` — AG Grid overrides use `var(--pf-*, fallback)`,
+  metadata panel/controls panel/status bar themed with `--pf-*` tokens
+- `crates/vitrine/examples/basic_viewer.rs` — `ApplySepiaTheme` message,
+  handler with 11 tokens, "Sepia Theme" button
+- `ARCHITECTURE.md` — added `SetTheme` to ViewerCommand stubs, updated
+  Information Hiding Inventory for vitrine-window
+- `REFACTOR-EVIDENCE.md` — Session 24 three-pass evidence
+- `process/SESSION-024.md` — process log
+
+### Quality Gates
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --check` | PASS |
+| `cargo clippy -p vitrine-types -p vitrine-server -- -D warnings` | PASS |
+| `cargo test -p vitrine-types` | PASS (161 tests) |
+| `cargo test -p vitrine-server` | PASS (76 tests) |
+| `RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server` | PASS |
+
+Note: vitrine-window and vitrine cannot compile without webkit2gtk. Only
+vitrine-types and vitrine-server tests run in CI.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are a vocabulary type with serde
+derives (tested by 3 round-trip + type-tag tests). JavaScript and CSS not
+mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (changed `SetTheme` variant), `assets/bridge.js` (new `handleSetTheme`
+  function + switch case), `assets/viewer.css` (AG Grid, metadata panel,
+  controls panel, status bar themed), `crates/vitrine/examples/basic_viewer.rs`
+  (new button + handler)
+- All 13 Red Flags checked. No violations found.
+- RF2: CSS property names are chosen by the caller, not dictated by the
+  library. No information leakage.
+- RF5: `handleSetTheme` does real work (iteration, setProperty, body sync)
+  — not a pass-through.
+- RF6: `var(--pf-token, fallback)` pattern is CSS's native theming
+  mechanism, not code duplication.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 3 new names reviewed (tokens, handleSetTheme, ApplySepiaTheme)
+- All pass misunderstanding test. No banned words. Scope-proportionality OK.
+- "tokens" aligns with CSS design tokens industry terminology.
+
+### Docs Review
+
+- All new Rust pub items have doc comments. `RUSTDOCFLAGS="-D missing_docs"`
+  passes for vitrine-types and vitrine-server.
+- SetTheme doc comment explains when to send, key format, and relationship
+  to Playfair design system. Describes contract, not implementation.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, load table, click "Sepia Theme", verify entire viewer
+  shifts to warm cream/brown tones
+- Per-component theme commands — out of scope
+- Font family tokens — out of scope
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
