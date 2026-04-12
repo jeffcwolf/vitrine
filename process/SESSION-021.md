@@ -73,3 +73,8 @@ GREEN ag_grid_asset_is_served
 REFACTOR Pass 1 — Ousterhout: all 13 Red Flags checked, no violations. Vocabulary types shallow by design (ADR-001). JS handlers hide AG Grid complexity.
 REFACTOR Pass 2 — ARC names: 19 new names reviewed, all pass misunderstanding test. No banned words.
 REFACTOR Pass 3 — ARC expression: guard clauses in place, no restating comments, each function one thing. No changes needed.
+GATE cargo fmt --check — PASS
+GATE cargo clippy -p vitrine-types -p vitrine-server -- -D warnings — PASS (after fixing derivable_impls on TableConfig)
+GATE cargo test -p vitrine-types — PASS (152 tests)
+GATE cargo test -p vitrine-server — PASS (76 tests)
+GATE RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server — PASS

@@ -2123,3 +2123,130 @@ derives (tested by round-trip). JavaScript not mutation-testable.
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
 - Region list in controls panel (Session 20)
+
+---
+
+## Session 21 — 2026-04-12
+
+**Scope:** Add table rendering mode to Vitrine using vendored AG Grid
+Community v35.2.1, with read-only grid display, sorting, filtering,
+column resizing, and row click events.
+
+**Entry state:** Session 20 complete. 125 tests (vitrine-types), 75 tests
+(vitrine-server). Overlay drawing, resizing, moving, deletion all working.
+Controls panel with region list, auto-segment, extract features, clear-all.
+
+**Exit state:** Table rendering mode fully implemented as a fourth viewer
+mode alongside images, interactive PDF, and rasterized PDF. 152 tests
+(vitrine-types, +27 new), 76 tests (vitrine-server, +1 new). All quality
+gates passing.
+
+### Decisions
+
+1. **ColumnType as a value enum.** `Copy + Eq + Hash` derives on `ColumnType`
+   because it is a small enum with no heap data. `TableColumn`, `TableRow`,
+   `TableConfig` use `Clone + PartialEq` only (they contain Strings/HashMaps).
+
+2. **TableConfig Default via derive.** clippy::derivable_impls flagged the
+   manual impl because all TableConfig fields default to their type's Default
+   (None, false). `TableColumn` retains a manual Default because its defaults
+   are non-trivial (sortable: true, filterable: true, visible: true).
+
+3. **_rowId prefix for AG Grid row identity.** AG Grid's `getRowId` uses
+   `params.data._rowId` from `TableRow::id`. The underscore prefix prevents
+   collision with user-defined column IDs. This is an implementation detail
+   hidden inside bridge.js.
+
+4. **Mode switching cleanup.** `switchToImageMode` and `switchToPdfMode`
+   both hide the table container and destroy the grid API. `switchToTableMode`
+   hides OSD/PDF containers and cleans up PDF state. This ensures clean
+   transitions between all four modes.
+
+5. **AG Grid v35 createGrid API.** v35 uses `agGrid.createGrid(container, options)`
+   which returns the grid API directly. Previous versions used `new agGrid.Grid()`
+   with `gridOptions.api`. The return value is stored in `_gridApi`.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — ColumnType enum, TableColumn/TableRow/TableConfig
+  structs with derives and defaults, LoadTable/UpdateTableData/SetTableSelection
+  command variants, 7 new ViewerEvent variants, 27 new tests
+- `crates/vitrine-server/src/lib.rs` — AG_GRID_JS const, lookup_embedded_asset
+  match arm, ag_grid_asset_is_served test
+- `assets/viewer.html` — table-container div, AG Grid script tag
+- `assets/bridge.js` — _gridApi/_tableConfig state, switchToTableMode(),
+  handleLoadTable/handleUpdateTableData/handleSetTableSelection,
+  agGridFilterForColumnType helper, updated switchToImageMode/switchToPdfMode
+- `crates/vitrine/src/lib.rs` — re-export ColumnType, TableColumn, TableConfig, TableRow
+- `crates/vitrine/examples/basic_viewer.rs` — LoadTable message, load_sample_table()
+  with 8 manuscript rows and 5 typed columns
+- `ARCHITECTURE.md` — table types in Public API Stubs, ADR-009, updated
+  Information Hiding Inventory
+- `REFACTOR-EVIDENCE.md` — Session 21 three-pass evidence
+- `process/SESSION-021.md` — process log
+
+### Quality Gates
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --check` | PASS |
+| `cargo clippy -p vitrine-types -p vitrine-server -- -D warnings` | PASS |
+| `cargo test -p vitrine-types` | PASS (152 tests) |
+| `cargo test -p vitrine-server` | PASS (76 tests) |
+| `RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server` | PASS |
+
+Note: vitrine-window and vitrine cannot compile without webkit2gtk. Only
+vitrine-types and vitrine-server tests run in CI.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are vocabulary types with serde
+derives (tested by 27 round-trip + type-tag tests). JavaScript not
+mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (4 new types, 10 new enum variants), `crates/vitrine-server/src/lib.rs`
+  (1 new constant + 1 match arm), `assets/bridge.js` (all new functions),
+  `assets/viewer.html` (1 new div + 1 script tag)
+- All 13 Red Flags checked. No violations found.
+- RF1: Vocabulary types shallow by design (ADR-001). JS handlers hide
+  genuine AG Grid complexity.
+- RF2: AG Grid internals (_rowId, createGrid, getColumnState) contained
+  in bridge.js only.
+- RF11: No vague names. handle* follows existing convention.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 19 new names reviewed (ColumnType, TableColumn, TableRow, TableConfig,
+  LoadTable, UpdateTableData, SetTableSelection, TableReady, TableRowClicked,
+  TableRowDoubleClicked, TableCellEdited, TableSelectionChanged,
+  TableSortChanged, TableFilterChanged, _gridApi, _tableConfig,
+  switchToTableMode, handleLoadTable, agGridFilterForColumnType)
+- All pass misunderstanding test. No banned words. Scope-proportionality OK.
+
+### Docs Review
+
+- All new Rust pub items have doc comments. RUSTDOCFLAGS="-D missing_docs"
+  passes for vitrine-types and vitrine-server.
+- All new JS functions have JSDoc with @param and @returns.
+- Doc comments describe contracts, not implementations.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, click Load Table, verify 8-row grid renders with
+  sorting, filtering, column resizing, row click events
+- Inline editing event wiring (onCellValueChanged → TableCellEdited) — Session N+1
+- Multi-select selection events — Session N+1
+- Column picker UI — future session
+- Theming/styling beyond AG Grid defaults — future session
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
