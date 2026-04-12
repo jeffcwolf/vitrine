@@ -1537,6 +1537,14 @@ function handleCommand(commandJson) {
                 }
                 break;
 
+            case "SetQuickFilter":
+                if (_gridApi) {
+                    _gridApi.setGridOption("quickFilterText", commandJson.text || "");
+                    var input = document.getElementById("table-quick-filter");
+                    if (input) input.value = commandJson.text || "";
+                }
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -1944,12 +1952,14 @@ function switchToImageMode() {
     var osdContainer = document.getElementById("osd-container");
     var pdfContainer = document.getElementById("pdf-container");
     var tableContainer = document.getElementById("table-container");
+    var tableToolbar = document.getElementById("table-toolbar");
     if (osdContainer) osdContainer.style.display = "";
     if (pdfContainer) {
         pdfContainer.style.display = "none";
         pdfContainer.innerHTML = "";
     }
     if (tableContainer) tableContainer.style.display = "none";
+    if (tableToolbar) tableToolbar.style.display = "none";
 
     // Clean up PDF state.
     if (_pdfDoc) {
@@ -1977,9 +1987,11 @@ function switchToPdfMode() {
     var osdContainer = document.getElementById("osd-container");
     var pdfContainer = document.getElementById("pdf-container");
     var tableContainer = document.getElementById("table-container");
+    var tableToolbar = document.getElementById("table-toolbar");
     if (osdContainer) osdContainer.style.display = "none";
     if (pdfContainer) pdfContainer.style.display = "";
     if (tableContainer) tableContainer.style.display = "none";
+    if (tableToolbar) tableToolbar.style.display = "none";
 
     // Clean up table state.
     if (_gridApi) {
@@ -3948,6 +3960,46 @@ function emitTableColumnsChanged() {
 }
 
 /**
+ * Escape HTML special characters to prevent XSS in cell renderers.
+ * @param {string} text - Raw text to escape.
+ * @returns {string} HTML-safe string.
+ */
+function escapeHtml(text) {
+    var div = document.createElement("div");
+    div.appendChild(document.createTextNode(text));
+    return div.innerHTML;
+}
+
+/**
+ * Render a source type value as a styled badge.
+ * @param {Object} params - AG Grid cell renderer params.
+ * @returns {string} HTML string for the cell.
+ */
+function typeBadgeCellRenderer(params) {
+    if (!params.value) return "";
+    var badgeClass = "type-badge type-badge-" +
+        String(params.value).toLowerCase().replace(/[^a-z0-9]/g, "-");
+    return '<span class="' + badgeClass + '">' +
+        escapeHtml(params.value) + '</span>';
+}
+
+/**
+ * Render a boolean value as a checkmark or empty.
+ * @param {Object} params - AG Grid cell renderer params.
+ * @returns {string} HTML string for the cell.
+ */
+function booleanCellRenderer(params) {
+    var val = String(params.value || "").toLowerCase();
+    if (val === "true" || val === "checked" || val === "yes" || val === "1") {
+        return '<span class="bool-check">&#10003;</span>';
+    }
+    if (val === "false" || val === "unchecked" || val === "no" || val === "0") {
+        return '<span class="bool-empty">&#x2013;</span>';
+    }
+    return escapeHtml(params.value || "");
+}
+
+/**
  * Handle the LoadTable command. Switches to table mode, creates an AG Grid
  * with the specified columns and rows, and emits TableReady.
  * @param {Object} command - The full LoadTable command object.
@@ -3977,6 +4029,12 @@ function handleLoadTable(command) {
         if (index < frozenCount) {
             def.pinned = "left";
         }
+        if (col.column_type === "Boolean") {
+            def.cellRenderer = booleanCellRenderer;
+        }
+        if (col.id === "source_type" || col.column_type === "Tag") {
+            def.cellRenderer = typeBadgeCellRenderer;
+        }
         return def;
     });
 
@@ -3997,6 +4055,19 @@ function handleLoadTable(command) {
         columnDefs: columnDefs,
         rowData: rowData,
         defaultColDef: { resizable: true, sortable: true },
+        cacheQuickFilter: true,
+        statusBar: {
+            statusPanels: [
+                {
+                    statusPanel: "agTotalAndFilteredRowCountComponent",
+                    align: "left",
+                },
+                {
+                    statusPanel: "agSelectedRowCountComponent",
+                    align: "right",
+                },
+            ],
+        },
         rowSelection: config.enable_multi_select ? "multiple" : "single",
         getRowId: function (params) { return params.data._rowId; },
         onRowClicked: function (event) {
@@ -4071,6 +4142,20 @@ function handleLoadTable(command) {
     container.innerHTML = "";
     container.className = "ag-theme-alpine";
     _gridApi = agGrid.createGrid(container, gridOptions);
+
+    // Show the quick filter toolbar and wire up the search input.
+    var toolbar = document.getElementById("table-toolbar");
+    if (toolbar) toolbar.style.display = "block";
+
+    var quickFilterInput = document.getElementById("table-quick-filter");
+    if (quickFilterInput) {
+        quickFilterInput.value = "";
+        quickFilterInput.addEventListener("input", function () {
+            if (_gridApi) {
+                _gridApi.setGridOption("quickFilterText", this.value);
+            }
+        });
+    }
 
     sendEvent({
         type: "TableReady",

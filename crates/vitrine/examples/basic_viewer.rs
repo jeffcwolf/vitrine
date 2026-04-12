@@ -51,6 +51,7 @@ enum Message {
     SendTestMetadata,
     ToggleControls,
     LoadTable,
+    QuickFilter,
     ToggleLanguageColumn,
     ApplySepiaTheme,
     OpenEmbedded,
@@ -102,6 +103,12 @@ impl App {
                 self.event_log.push("Sent SetControlsVisible(true)".into());
             }
             Message::LoadTable => self.load_sample_table(),
+            Message::QuickFilter => {
+                self.send_to_viewer(ViewerCommand::SetQuickFilter {
+                    text: "Codex".into(),
+                });
+                self.event_log.push("Sent SetQuickFilter(\"Codex\")".into());
+            }
             Message::MoveWindow => {
                 if let (Some(mgr), Some(id)) = (&mut self.manager, self.viewer_id) {
                     // Move the window 50px right and 50px down from a base position.
@@ -279,6 +286,7 @@ impl App {
             button("Toggle Meta").on_press(Message::ToggleMetadata),
             button("Controls").on_press(Message::ToggleControls),
             button("Load Table").on_press(Message::LoadTable),
+            button("Quick Filter").on_press(Message::QuickFilter),
             button("Toggle Column").on_press(Message::ToggleLanguageColumn),
             button("Sepia Theme").on_press(Message::ApplySepiaTheme),
             button("Open Embedded").on_press(Message::OpenEmbedded),
@@ -566,6 +574,13 @@ impl App {
                 ..TableColumn::default()
             },
             TableColumn {
+                id: "source_type".into(),
+                label: "Type".into(),
+                column_type: ColumnType::Tag,
+                width: Some(120),
+                ..TableColumn::default()
+            },
+            TableColumn {
                 id: "language".into(),
                 label: "Language".into(),
                 column_type: ColumnType::Tag,
@@ -581,25 +596,61 @@ impl App {
             },
         ];
 
-        let sample_data: Vec<(&str, &str, &str, &str, &str)> = vec![
-            ("Codex Sinaiticus", "330", "743", "Greek", "true"),
-            ("Book of Kells", "800", "680", "Latin", "true"),
-            ("Dead Sea Scrolls", "-200", "972", "Hebrew", "true"),
-            ("Voynich Manuscript", "1420", "240", "Unknown", "true"),
-            ("Gutenberg Bible", "1455", "1282", "Latin", "true"),
-            ("Diamond Sutra", "868", "1", "Chinese", "true"),
-            ("Domesday Book", "1086", "413", "Latin", "false"),
-            ("Magna Carta", "1215", "1", "Latin", "true"),
+        let sample_data: Vec<(&str, &str, &str, &str, &str, &str)> = vec![
+            (
+                "Codex Sinaiticus",
+                "330",
+                "743",
+                "Manuscript",
+                "Greek",
+                "true",
+            ),
+            ("Book of Kells", "800", "680", "Manuscript", "Latin", "true"),
+            (
+                "Dead Sea Scrolls",
+                "-200",
+                "972",
+                "Archival Bundle",
+                "Hebrew",
+                "true",
+            ),
+            (
+                "Voynich Manuscript",
+                "1420",
+                "240",
+                "Manuscript",
+                "Unknown",
+                "true",
+            ),
+            (
+                "Gutenberg Bible",
+                "1455",
+                "1282",
+                "Document",
+                "Latin",
+                "true",
+            ),
+            ("Diamond Sutra", "868", "1", "Document", "Chinese", "true"),
+            (
+                "Domesday Book",
+                "1086",
+                "413",
+                "Archival Bundle",
+                "Latin",
+                "false",
+            ),
+            ("Magna Carta", "1215", "1", "Document", "Latin", "true"),
         ];
 
         let rows: Vec<TableRow> = sample_data
             .into_iter()
             .enumerate()
-            .map(|(i, (name, date, pages, lang, digitized))| {
+            .map(|(i, (name, date, pages, source_type, lang, digitized))| {
                 let mut cells = HashMap::new();
                 cells.insert("name".into(), name.into());
                 cells.insert("date".into(), date.into());
                 cells.insert("pages".into(), pages.into());
+                cells.insert("source_type".into(), source_type.into());
                 cells.insert("language".into(), lang.into());
                 cells.insert("digitized".into(), digitized.into());
                 TableRow {
