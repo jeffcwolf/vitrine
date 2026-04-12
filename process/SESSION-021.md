@@ -70,3 +70,6 @@ GREEN event_table_filter_changed_round_trip
 GREEN event_table_filter_changed_has_type_tag
 RED ag_grid_asset_is_served — expected: lookup returns JS MIME type and non-empty bytes
 GREEN ag_grid_asset_is_served
+REFACTOR Pass 1 — Ousterhout: all 13 Red Flags checked, no violations. Vocabulary types shallow by design (ADR-001). JS handlers hide AG Grid complexity.
+REFACTOR Pass 2 — ARC names: 19 new names reviewed, all pass misunderstanding test. No banned words.
+REFACTOR Pass 3 — ARC expression: guard clauses in place, no restating comments, each function one thing. No changes needed.

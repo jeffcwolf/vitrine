@@ -97,6 +97,36 @@ pub struct Overlay {
     pub interactive: bool,
 }
 
+/// How a table column's values should be interpreted for sorting and filtering.
+pub enum ColumnType { Text, Number, Date, Boolean, Tag }
+
+/// Definition of a single column in a data table.
+pub struct TableColumn {
+    pub id: String,
+    pub label: String,
+    pub column_type: ColumnType,
+    pub width: Option<u32>,
+    pub sortable: bool,
+    pub filterable: bool,
+    pub editable: bool,
+    pub visible: bool,
+}
+
+/// A single row of table data.
+pub struct TableRow {
+    pub id: String,
+    pub cells: HashMap<String, String>,
+}
+
+/// Configuration for table display behavior.
+pub struct TableConfig {
+    pub row_height: Option<u32>,
+    pub show_row_numbers: bool,
+    pub enable_multi_select: bool,
+    pub enable_inline_edit: bool,
+    pub frozen_columns: Option<u32>,
+}
+
 /// Commands sent from the Iced app to a viewer window.
 pub enum ViewerCommand {
     LoadImage { source: ImageSource },
@@ -110,6 +140,9 @@ pub enum ViewerCommand {
     NavigateTo { region: Region, zoom: Option<f64> },
     HighlightRegion { region: Region, color: String, duration_ms: Option<u64> },
     SetDrawingMode { enabled: bool, style: OverlayStyle, group: Option<String> },
+    LoadTable { columns: Vec<TableColumn>, rows: Vec<TableRow>, config: TableConfig },
+    UpdateTableData { rows: Vec<TableRow> },
+    SetTableSelection { row_ids: Vec<String> },
 }
 
 /// Events sent from a viewer window back to the Iced app.
@@ -126,6 +159,13 @@ pub enum ViewerEvent {
     PdfTextSelected { text: String, page: u32, bounds: Region },
     PdfSearchResult { matches: u32, current: u32 },
     ModeSwitched { mode: PdfMode },
+    TableReady { row_count: u32, column_count: u32 },
+    TableRowClicked { row_id: String },
+    TableRowDoubleClicked { row_id: String },
+    TableCellEdited { row_id: String, column_id: String, old_value: String, new_value: String },
+    TableSelectionChanged { row_ids: Vec<String> },
+    TableSortChanged { column_id: String, ascending: bool },
+    TableFilterChanged { column_id: String, value: String },
     Error { message: String },
 }
 ```
@@ -329,9 +369,9 @@ pub enum VitrineError {
 
 | Crate | Hides |
 |---|---|
-| vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol |
+| vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol, table column type mapping to AG Grid filter identifiers |
 | vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems, drawing mode state machine (gesture tracking, minimum-size filtering, overlay creation, id generation), overlay deletion mechanics (right-click hit testing, keyboard shortcut handling, selected-overlay tracking). The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
-| vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing |
+| vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing, AG Grid Community JS vendoring and asset serving |
 | vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |
 
 Note: `vitrine-types` is the shallowest crate. Its existence is justified by the dependency graph (it breaks a cycle between `vitrine-window` and `vitrine-server`), not by depth.
@@ -405,6 +445,16 @@ Note: `vitrine-types` is the shallowest crate. Its existence is justified by the
 **Alternatives considered:** (A) This approach — library is event-loop-agnostic. (B) Library requires a `tao::EventLoopProxy` and the caller runs tao's event loop on main — rejected because it couples the library to tao and complicates Iced integration.
 
 **Consequences:** The library works with any windowing library (tao, winit, SDL2) that implements `raw-window-handle 0.6`. The caller is responsible for calling `ViewerWindow::process_commands()` inside their event loop to flush queued commands. `tao` moves from a library dependency to a dev-dependency (used only in the example binary). The cost is a two-struct API (`ViewerWindow` + `ViewerHandle`) instead of a single handle, because `wry::WebView` is not `Send`.
+
+## ADR-009: AG Grid Community for table rendering
+
+**Context:** Vitrine needs a fourth rendering mode for tabular data alongside images, interactive PDF, and rasterized PDF. Options include building a custom HTML table renderer, using a lightweight table library, or using a full-featured data grid.
+
+**Decision:** Use AG Grid Community v35.2.1 (MIT license), vendored as a single minified JS file embedded via `include_str!` in `vitrine-server`. AG Grid handles virtual scrolling, sorting, filtering, column resizing, and row selection out of the box.
+
+**Alternatives considered:** (A) Custom HTML `<table>` — rejected because virtual scrolling for large datasets, sortable/filterable columns, and column resizing would require substantial custom JavaScript (effectively reimplementing a data grid). (B) A lighter library (e.g., Tabulator) — AG Grid Community is the industry standard with excellent documentation, and the MIT license is compatible.
+
+**Consequences:** AG Grid's minified JS (~1.5MB) is embedded in the binary, consistent with OpenSeadragon and PDF.js. The `LoadTable` command maps Vitrine's `TableColumn`/`TableRow` types to AG Grid's `columnDefs`/`rowData` format in `bridge.js`. AG Grid's internal row identity uses a `_rowId` field derived from `TableRow::id` — this is an implementation detail hidden from the Rust API. Inline editing event wiring is deferred; the `editable` flag is passed through to AG Grid column defs but `onCellValueChanged` is not connected in v1.
 
 ---
 
