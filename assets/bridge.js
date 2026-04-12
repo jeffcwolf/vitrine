@@ -106,6 +106,16 @@ var _cropSelection = null;
 var _applyPending = false;
 
 // ---------------------------------------------------------------------------
+// AG Grid table state
+// ---------------------------------------------------------------------------
+
+/** @type {Object|null} The AG Grid API instance for the current table. */
+var _gridApi = null;
+
+/** @type {Object|null} The TableConfig from the most recent LoadTable command. */
+var _tableConfig = null;
+
+// ---------------------------------------------------------------------------
 // Overlay storage
 // ---------------------------------------------------------------------------
 
@@ -1505,6 +1515,18 @@ function handleCommand(commandJson) {
                 handleExtractionComplete(commandJson.success, commandJson.message || "");
                 break;
 
+            case "LoadTable":
+                handleLoadTable(commandJson);
+                break;
+
+            case "UpdateTableData":
+                handleUpdateTableData(commandJson);
+                break;
+
+            case "SetTableSelection":
+                handleSetTableSelection(commandJson);
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -1905,17 +1927,19 @@ function deleteOverlayById(id) {
 // ---------------------------------------------------------------------------
 
 /**
- * Switch the viewer to image/OSD mode. Hides the PDF container and shows
- * the OSD container. Cleans up PDF state if a PDF was loaded.
+ * Switch the viewer to image/OSD mode. Hides the PDF and table containers
+ * and shows the OSD container. Cleans up PDF and table state.
  */
 function switchToImageMode() {
     var osdContainer = document.getElementById("osd-container");
     var pdfContainer = document.getElementById("pdf-container");
+    var tableContainer = document.getElementById("table-container");
     if (osdContainer) osdContainer.style.display = "";
     if (pdfContainer) {
         pdfContainer.style.display = "none";
         pdfContainer.innerHTML = "";
     }
+    if (tableContainer) tableContainer.style.display = "none";
 
     // Clean up PDF state.
     if (_pdfDoc) {
@@ -1926,18 +1950,63 @@ function switchToImageMode() {
     _pdfPageCount = 0;
     _pdfFilename = null;
     _pdfHasText = false;
+
+    // Clean up table state.
+    if (_gridApi) {
+        _gridApi.destroy();
+        _gridApi = null;
+    }
+    _tableConfig = null;
 }
 
 /**
- * Switch the viewer to PDF interactive mode. Hides the OSD container and
- * shows the PDF container.
+ * Switch the viewer to PDF interactive mode. Hides the OSD and table
+ * containers and shows the PDF container.
  */
 function switchToPdfMode() {
     var osdContainer = document.getElementById("osd-container");
     var pdfContainer = document.getElementById("pdf-container");
+    var tableContainer = document.getElementById("table-container");
     if (osdContainer) osdContainer.style.display = "none";
     if (pdfContainer) pdfContainer.style.display = "";
+    if (tableContainer) tableContainer.style.display = "none";
+
+    // Clean up table state.
+    if (_gridApi) {
+        _gridApi.destroy();
+        _gridApi = null;
+    }
+    _tableConfig = null;
+
     _currentMode = "pdf-interactive";
+}
+
+/**
+ * Switch the viewer to table/AG Grid mode. Hides the OSD and PDF
+ * containers and shows the table container. Cleans up OSD/PDF state.
+ */
+function switchToTableMode() {
+    var osdContainer = document.getElementById("osd-container");
+    var pdfContainer = document.getElementById("pdf-container");
+    var tableContainer = document.getElementById("table-container");
+    if (osdContainer) osdContainer.style.display = "none";
+    if (pdfContainer) {
+        pdfContainer.style.display = "none";
+        pdfContainer.innerHTML = "";
+    }
+    if (tableContainer) tableContainer.style.display = "";
+
+    // Clean up PDF state.
+    if (_pdfDoc) {
+        _pdfDoc.destroy();
+        _pdfDoc = null;
+    }
+    _pdfCurrentPage = 0;
+    _pdfPageCount = 0;
+    _pdfFilename = null;
+    _pdfHasText = false;
+
+    _currentMode = "table";
 }
 
 // ---------------------------------------------------------------------------
@@ -3824,6 +3893,185 @@ function resetAutoSegmentButton() {
         btn.textContent = "Auto-segment";
         btn.disabled = false;
     }
+}
+
+// ---------------------------------------------------------------------------
+// AG Grid table handlers
+// ---------------------------------------------------------------------------
+
+/**
+ * Map a ColumnType string to the appropriate AG Grid filter type.
+ * @param {string} columnType - One of "Text", "Number", "Date", "Boolean", "Tag".
+ * @returns {string|boolean} AG Grid filter identifier or true for default.
+ */
+function agGridFilterForColumnType(columnType) {
+    switch (columnType) {
+        case "Number":
+            return "agNumberColumnFilter";
+        case "Date":
+            return "agDateColumnFilter";
+        case "Text":
+            return "agTextColumnFilter";
+        default:
+            return true;
+    }
+}
+
+/**
+ * Handle the LoadTable command. Switches to table mode, creates an AG Grid
+ * with the specified columns and rows, and emits TableReady.
+ * @param {Object} command - The full LoadTable command object.
+ */
+function handleLoadTable(command) {
+    switchToTableMode();
+
+    var config = command.config || {};
+    _tableConfig = config;
+
+    var frozenCount = config.frozen_columns || 0;
+
+    // Map Vitrine TableColumn definitions to AG Grid columnDefs.
+    var columnDefs = (command.columns || []).map(function (col, index) {
+        var def = {
+            field: col.id,
+            headerName: col.label,
+            sortable: col.sortable !== false,
+            filter: col.filterable !== false ? agGridFilterForColumnType(col.column_type) : false,
+            editable: col.editable || false,
+            hide: col.visible === false,
+            resizable: true
+        };
+        if (col.width != null) {
+            def.width = col.width;
+        }
+        if (index < frozenCount) {
+            def.pinned = "left";
+        }
+        return def;
+    });
+
+    // Map Vitrine TableRow data to AG Grid rowData objects.
+    var rowData = (command.rows || []).map(function (row) {
+        var obj = { _rowId: row.id };
+        if (row.cells) {
+            for (var key in row.cells) {
+                if (row.cells.hasOwnProperty(key)) {
+                    obj[key] = row.cells[key];
+                }
+            }
+        }
+        return obj;
+    });
+
+    var gridOptions = {
+        columnDefs: columnDefs,
+        rowData: rowData,
+        defaultColDef: { resizable: true, sortable: true },
+        rowSelection: config.enable_multi_select ? "multiple" : "single",
+        getRowId: function (params) { return params.data._rowId; },
+        onRowClicked: function (event) {
+            sendEvent({ type: "TableRowClicked", row_id: event.data._rowId });
+        },
+        onRowDoubleClicked: function (event) {
+            sendEvent({ type: "TableRowDoubleClicked", row_id: event.data._rowId });
+        },
+        onSortChanged: function (event) {
+            var sortState = event.api.getColumnState()
+                .filter(function (c) { return c.sort; });
+            if (sortState.length > 0) {
+                sendEvent({
+                    type: "TableSortChanged",
+                    column_id: sortState[0].colId,
+                    ascending: sortState[0].sort === "asc"
+                });
+            }
+        },
+        onFilterChanged: function (event) {
+            var filterModel = event.api.getFilterModel();
+            for (var col in filterModel) {
+                if (filterModel.hasOwnProperty(col)) {
+                    sendEvent({
+                        type: "TableFilterChanged",
+                        column_id: col,
+                        value: filterModel[col].filter || ""
+                    });
+                }
+            }
+        }
+    };
+
+    if (config.row_height != null) {
+        gridOptions.rowHeight = config.row_height;
+    }
+
+    // Destroy any existing grid before creating a new one.
+    if (_gridApi) {
+        _gridApi.destroy();
+        _gridApi = null;
+    }
+
+    var container = document.getElementById("table-container");
+    container.innerHTML = "";
+    container.className = "ag-theme-alpine";
+    _gridApi = agGrid.createGrid(container, gridOptions);
+
+    sendEvent({
+        type: "TableReady",
+        row_count: rowData.length,
+        column_count: columnDefs.length
+    });
+
+    var statusEl = document.getElementById("status");
+    if (statusEl) {
+        statusEl.textContent = "Table: " + rowData.length + " rows, " + columnDefs.length + " columns";
+    }
+}
+
+/**
+ * Handle the UpdateTableData command. Replaces row data in the current grid.
+ * @param {Object} command - The UpdateTableData command with rows array.
+ */
+function handleUpdateTableData(command) {
+    if (!_gridApi) {
+        sendEvent({ type: "Error", message: "UpdateTableData: no table loaded" });
+        return;
+    }
+
+    var newRowData = (command.rows || []).map(function (row) {
+        var obj = { _rowId: row.id };
+        if (row.cells) {
+            for (var key in row.cells) {
+                if (row.cells.hasOwnProperty(key)) {
+                    obj[key] = row.cells[key];
+                }
+            }
+        }
+        return obj;
+    });
+
+    _gridApi.setGridOption("rowData", newRowData);
+}
+
+/**
+ * Handle the SetTableSelection command. Selects rows by their IDs.
+ * @param {Object} command - The SetTableSelection command with row_ids array.
+ */
+function handleSetTableSelection(command) {
+    if (!_gridApi) {
+        sendEvent({ type: "Error", message: "SetTableSelection: no table loaded" });
+        return;
+    }
+
+    var targetIds = command.row_ids || [];
+    var targetSet = {};
+    for (var i = 0; i < targetIds.length; i++) {
+        targetSet[targetIds[i]] = true;
+    }
+
+    _gridApi.forEachNode(function (node) {
+        var isTarget = node.data && targetSet[node.data._rowId];
+        node.setSelected(!!isTarget);
+    });
 }
 
 // ---------------------------------------------------------------------------
