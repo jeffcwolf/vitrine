@@ -68,3 +68,5 @@ GREEN event_table_sort_changed_round_trip
 GREEN event_table_sort_changed_has_type_tag
 GREEN event_table_filter_changed_round_trip
 GREEN event_table_filter_changed_has_type_tag
+RED ag_grid_asset_is_served — expected: lookup returns JS MIME type and non-empty bytes
+GREEN ag_grid_asset_is_served

@@ -118,6 +118,7 @@ const VIEWER_CSS: &str = include_str!("../../../assets/viewer.css");
 const OSD_JS: &str = include_str!("../../../assets/openseadragon/openseadragon.min.js");
 const PDFJS_CORE: &str = include_str!("../../../assets/pdfjs/pdf.min.js");
 const PDFJS_WORKER: &str = include_str!("../../../assets/pdfjs/pdf.worker.min.js");
+const AG_GRID_JS: &str = include_str!("../../../assets/ag-grid/ag-grid-community.min.js");
 
 /// Look up an embedded asset by its path (relative to `/assets/`).
 ///
@@ -146,6 +147,12 @@ fn lookup_embedded_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "pdfjs/pdf.worker.min.js" => {
             return Some((
                 PDFJS_WORKER.as_bytes(),
+                "application/javascript; charset=utf-8",
+            ));
+        }
+        "ag-grid/ag-grid-community.min.js" => {
+            return Some((
+                AG_GRID_JS.as_bytes(),
                 "application/javascript; charset=utf-8",
             ));
         }
@@ -1898,5 +1905,17 @@ startxref
         assert_eq!(response.status(), 404);
 
         handle.shutdown().await;
+    }
+
+    #[test]
+    fn ag_grid_asset_is_served() {
+        let result = lookup_embedded_asset("ag-grid/ag-grid-community.min.js");
+        assert!(result.is_some(), "AG Grid asset should be found");
+        let (bytes, mime) = result.unwrap();
+        assert_eq!(
+            mime, "application/javascript; charset=utf-8",
+            "AG Grid should be served as JavaScript"
+        );
+        assert!(!bytes.is_empty(), "AG Grid asset bytes should not be empty");
     }
 }
