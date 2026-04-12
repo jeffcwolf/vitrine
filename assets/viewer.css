@@ -66,18 +66,18 @@ html, body {
     white-space: nowrap;
 }
 
-/* Metadata panel (right sidebar) */
+/* Metadata panel (right sidebar) — themed */
 #metadata-panel {
     width: 280px;
     height: 100vh;
     overflow-y: auto;
     overflow-x: hidden;
-    background: #222;
-    border-left: 1px solid #444;
+    background: var(--pf-surface-secondary, #222);
+    border-left: 1px solid var(--pf-border-default, #444);
     flex-shrink: 0;
     font-family: sans-serif;
     font-size: 13px;
-    color: #ccc;
+    color: var(--pf-text-primary, #ccc);
 }
 
 #metadata-content {
@@ -87,12 +87,12 @@ html, body {
 .metadata-section-heading {
     font-size: 12px;
     font-weight: 600;
-    color: #999;
+    color: var(--pf-text-secondary, #999);
     text-transform: uppercase;
     letter-spacing: 0.5px;
     margin: 12px 0 6px;
     padding-bottom: 4px;
-    border-bottom: 1px solid #444;
+    border-bottom: 1px solid var(--pf-border-divider, #444);
 }
 
 .metadata-section-heading:first-child {
@@ -107,12 +107,12 @@ html, body {
 
 .metadata-key {
     font-size: 11px;
-    color: #888;
+    color: var(--pf-text-secondary, #888);
 }
 
 .metadata-value {
     font-size: 13px;
-    color: #ddd;
+    color: var(--pf-text-primary, #ddd);
     word-break: break-word;
 }
 
@@ -142,18 +142,18 @@ html, body {
     color: #fff;
 }
 
-/* Controls panel (left sidebar) */
+/* Controls panel (left sidebar) — themed */
 #controls-panel {
     width: 260px;
     height: 100vh;
     overflow-y: auto;
     overflow-x: hidden;
-    background: #222;
-    border-right: 1px solid #444;
+    background: var(--pf-surface-secondary, #222);
+    border-right: 1px solid var(--pf-border-default, #444);
     flex-shrink: 0;
     font-family: sans-serif;
     font-size: 13px;
-    color: #ccc;
+    color: var(--pf-text-primary, #ccc);
 }
 
 #controls-header {
@@ -161,8 +161,8 @@ html, body {
     align-items: center;
     justify-content: space-between;
     padding: 8px 10px;
-    border-bottom: 1px solid #444;
-    background: #2a2a2a;
+    border-bottom: 1px solid var(--pf-border-default, #444);
+    background: var(--pf-surface-tertiary, #2a2a2a);
 }
 
 #controls-title {
@@ -481,22 +481,22 @@ html, body {
     border: 1px solid #5a2a2a;
 }
 
-/* AG Grid table overrides — harmonise with Vitrine's dark theme */
+/* AG Grid table — themed via Playfair tokens with dark fallbacks */
 .ag-theme-alpine {
-    --ag-background-color: #1a1a1a;
-    --ag-header-background-color: #2a2a2a;
-    --ag-header-foreground-color: #ddd;
-    --ag-foreground-color: #ccc;
-    --ag-row-hover-color: #2a2a2a;
-    --ag-selected-row-background-color: #2a4a7a;
-    --ag-border-color: #444;
-    --ag-secondary-border-color: #333;
-    --ag-row-border-color: #333;
-    --ag-odd-row-background-color: #1e1e1e;
-    --ag-header-cell-hover-background-color: #333;
-    --ag-range-selection-border-color: #5b9bd5;
-    --ag-input-focus-border-color: #5b9bd5;
-    --ag-checkbox-checked-color: #5b9bd5;
+    --ag-background-color:                    var(--pf-surface-primary, #1a1a1a);
+    --ag-odd-row-background-color:            var(--pf-surface-secondary, #1e1e1e);
+    --ag-header-background-color:             var(--pf-surface-tertiary, #2a2a2a);
+    --ag-header-foreground-color:             var(--pf-text-primary, #ddd);
+    --ag-foreground-color:                    var(--pf-text-primary, #ccc);
+    --ag-row-hover-color:                     var(--pf-surface-hover, #2a2a2a);
+    --ag-selected-row-background-color:       var(--pf-surface-selected, #2a4a7a);
+    --ag-border-color:                        var(--pf-border-default, #444);
+    --ag-secondary-border-color:              var(--pf-border-divider, #333);
+    --ag-row-border-color:                    var(--pf-border-divider, #333);
+    --ag-header-cell-hover-background-color:  var(--pf-surface-hover, #333);
+    --ag-range-selection-border-color:        var(--pf-action-primary, #5b9bd5);
+    --ag-input-focus-border-color:            var(--pf-action-primary, #5b9bd5);
+    --ag-checkbox-checked-color:              var(--pf-action-primary, #5b9bd5);
     --ag-font-family: sans-serif;
     --ag-font-size: 13px;
     --ag-header-height: 36px;
@@ -511,16 +511,17 @@ html, body {
 }
 
 .ag-theme-alpine .ag-cell-inline-editing {
-    background: #222;
-    color: #fff;
+    background: var(--pf-surface-tertiary, #222);
+    color: var(--pf-text-primary, #fff);
 }
 
 .ag-theme-alpine .ag-text-field-input {
-    background: #222;
-    color: #fff;
-    border-color: #5b9bd5;
+    background: var(--pf-surface-tertiary, #222);
+    color: var(--pf-text-primary, #fff);
+    border-color: var(--pf-action-primary, #5b9bd5);
 }
 
+/* Status bar — themed */
 #status {
     position: fixed;
     bottom: 8px;
@@ -528,8 +529,8 @@ html, body {
     padding: 4px 8px;
     font-family: monospace;
     font-size: 12px;
-    color: #999;
-    background: rgba(0, 0, 0, 0.6);
+    color: var(--pf-text-tertiary, #999);
+    background: var(--pf-surface-primary, rgba(0, 0, 0, 0.6));
     border-radius: 3px;
     z-index: 1000;
     pointer-events: none;

@@ -8,6 +8,7 @@
 //!
 //! See `ARCHITECTURE.md` for the module design and public API contract.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -501,10 +502,21 @@ pub enum ViewerCommand {
         /// Human-readable result or error message shown in the controls panel.
         message: String,
     },
-    /// Apply a visual theme to the viewer.
+    /// Apply CSS custom properties to the viewer's document root.
+    ///
+    /// These cascade to all content — tables, metadata panels, controls,
+    /// and any future components. The consuming app sends this once after
+    /// `Ready` and again if the user changes themes.
+    ///
+    /// Keys should include the CSS custom property prefix (e.g.,
+    /// `"--pf-surface-primary"`). Values are CSS strings (e.g., `"#f5f0e8"`).
+    ///
+    /// This is a generic theming mechanism — it is not tied to any specific
+    /// design system. However, viewer.css provides built-in mappings for
+    /// the `--pf-*` namespace used by the Playfair design system.
     SetTheme {
-        /// Theme name or configuration string.
-        theme: String,
+        /// CSS custom property key-value pairs to apply.
+        tokens: HashMap<String, String>,
     },
     /// Load a data table into the viewer, replacing any current content.
     ///
@@ -1392,13 +1404,55 @@ mod tests {
 
     #[test]
     fn command_set_theme_round_trip() {
+        let mut tokens = std::collections::HashMap::new();
+        tokens.insert("--pf-surface-primary".into(), "#f5f0e8".into());
+        tokens.insert("--pf-text-primary".into(), "#26211e".into());
+        tokens.insert("--pf-border-default".into(), "#ded6c9".into());
         let cmd = ViewerCommand::SetTheme {
-            theme: "dark".into(),
+            tokens: tokens.clone(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         let back: ViewerCommand = serde_json::from_str(&json).unwrap();
         match back {
-            ViewerCommand::SetTheme { theme } => assert_eq!(theme, "dark"),
+            ViewerCommand::SetTheme {
+                tokens: round_tripped,
+            } => {
+                assert_eq!(round_tripped.len(), 3);
+                assert_eq!(round_tripped["--pf-surface-primary"], "#f5f0e8");
+                assert_eq!(round_tripped["--pf-text-primary"], "#26211e");
+                assert_eq!(round_tripped["--pf-border-default"], "#ded6c9");
+            }
+            other => panic!("expected SetTheme, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_theme_has_type_tag() {
+        let mut tokens = std::collections::HashMap::new();
+        tokens.insert("--pf-surface-primary".into(), "#1a1a1a".into());
+        let cmd = ViewerCommand::SetTheme { tokens };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["type"], "SetTheme",
+            "SetTheme must have type tag for JS dispatch"
+        );
+    }
+
+    #[test]
+    fn command_set_theme_empty_tokens() {
+        let cmd = ViewerCommand::SetTheme {
+            tokens: std::collections::HashMap::new(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetTheme { tokens } => {
+                assert!(
+                    tokens.is_empty(),
+                    "empty HashMap should round-trip as empty"
+                );
+            }
             other => panic!("expected SetTheme, got {other:?}"),
         }
     }

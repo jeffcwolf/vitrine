@@ -1527,6 +1527,10 @@ function handleCommand(commandJson) {
                 handleSetTableSelection(commandJson);
                 break;
 
+            case "SetTheme":
+                handleSetTheme(commandJson);
+                break;
+
             case "SetColumnVisibility":
                 if (_gridApi) {
                     _gridApi.setColumnsVisible([commandJson.column_id], commandJson.visible);
@@ -4125,6 +4129,37 @@ function handleSetTableSelection(command) {
         var isTarget = node.data && targetSet[node.data._rowId];
         node.setSelected(!!isTarget);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+/**
+ * Apply CSS custom properties to the document root.
+ *
+ * Tokens are set on document.documentElement so they cascade to all
+ * content. Also sets document.body.backgroundColor from the surface
+ * primary token if present, so the window background matches.
+ *
+ * @param {Object} command - The SetTheme command with a tokens object.
+ */
+function handleSetTheme(command) {
+    var tokens = command.tokens;
+    if (!tokens) return;
+
+    var root = document.documentElement;
+    for (var key in tokens) {
+        if (tokens.hasOwnProperty(key)) {
+            root.style.setProperty(key, tokens[key]);
+        }
+    }
+
+    // Match window/body background to the primary surface
+    var bg = tokens["--pf-surface-primary"];
+    if (bg) {
+        document.body.style.backgroundColor = bg;
+    }
 }
 
 // ---------------------------------------------------------------------------
