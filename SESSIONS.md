@@ -2250,3 +2250,134 @@ mutation-testable.
 - Undo/redo for resize/move (from Session 19)
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 22 — 2026-04-12
+
+**Scope:** Complete table interactivity: inline editing with cell change events,
+multi-row selection events, column visibility toggling via `SetColumnVisibility`
+command, column state sync via `TableColumnsChanged` event, and visual styling
+to match the Vitrine dark aesthetic.
+
+**Entry state:** Session 21 complete. Table rendering mode working with AG Grid —
+LoadTable, sorting, filtering, column resizing, row click events all functional.
+152 tests (vitrine-types), 76 tests (vitrine-server).
+
+**Exit state:** All table interactive features implemented:
+- Inline editing wired (`onCellValueChanged` → `TableCellEdited`)
+- Multi-row selection wired (`onSelectionChanged` → `TableSelectionChanged`)
+- `SetColumnVisibility` command handled (delegates to AG Grid `setColumnsVisible`)
+- `TableColumnsChanged` event emitted on column visibility/resize changes
+- `TableColumnState` supporting type for column state reporting
+- AG Grid dark-theme CSS overrides matching Vitrine aesthetic
+- `basic_viewer.rs` demonstrates editing, multi-select, and column toggle
+- 159 tests (vitrine-types, +7 new), 76 tests (vitrine-server, unchanged)
+
+### Decisions
+
+1. **`emitTableColumnsChanged` helper.** Rather than inlining column-state
+   reading in both `onColumnVisible` and `onColumnResized`, extracted a helper
+   that reads `getColumnState()`, maps to Vitrine's `TableColumnState` format,
+   and sends the event. Eliminates RF6 (Repetition).
+
+2. **`onColumnResized` filters on `event.finished`.** AG Grid fires many
+   resize events during column drag. Only the final event (where
+   `event.finished === true`) is sent to avoid flooding the IPC channel.
+
+3. **CSS via custom properties.** AG Grid v35's `ag-theme-alpine` supports
+   theming via `--ag-*` CSS custom properties. This is cleaner than overriding
+   individual class selectors and more resilient to AG Grid version changes.
+
+4. **SetColumnVisibility relies on AG Grid callback.** The command handler
+   calls `setColumnsVisible()`, which triggers AG Grid's `onColumnVisible`
+   callback, which calls `emitTableColumnsChanged`. No explicit emit in the
+   command handler — avoids conjoined-method anti-pattern.
+
+5. **Header styling matches controls panel convention.** AG Grid headers
+   use uppercase, 12px, 600-weight, letter-spacing 0.3px — same style as
+   `.controls-section-heading` in viewer.css.
+
+### Files Changed
+
+- `crates/vitrine-types/src/lib.rs` — `TableColumnState` struct,
+  `SetColumnVisibility` command variant, `TableColumnsChanged` event variant,
+  9 new round-trip + type-tag tests (159 total)
+- `assets/bridge.js` — `emitTableColumnsChanged()` helper, `onCellValueChanged`,
+  `onSelectionChanged`, `onColumnVisible`, `onColumnResized` callbacks in
+  gridOptions, `SetColumnVisibility` command handler
+- `assets/viewer.css` — AG Grid theme overrides via `--ag-*` CSS custom
+  properties, header cell label styling, inline editing styling
+- `crates/vitrine/examples/basic_viewer.rs` — editable "Name" column,
+  `enable_multi_select: true`, `ToggleLanguageColumn` message + handler,
+  event logging for `TableCellEdited`, `TableSelectionChanged`,
+  `TableColumnsChanged`
+- `crates/vitrine/src/lib.rs` — re-export `TableColumnState`
+- `ARCHITECTURE.md` — updated Public API Stubs (`SetColumnVisibility`,
+  `TableColumnsChanged`, `TableColumnState`), Information Hiding Inventory
+- `REFACTOR-EVIDENCE.md` — Session 22 three-pass evidence
+- `process/SESSION-022.md` — process log
+
+### Quality Gates
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --check` | PASS |
+| `cargo clippy -p vitrine-types -p vitrine-server -- -D warnings` | PASS |
+| `cargo test -p vitrine-types` | PASS (159 tests) |
+| `cargo test -p vitrine-server` | PASS (76 tests) |
+| `RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server` | PASS |
+
+Note: vitrine-window and vitrine cannot compile without webkit2gtk. Only
+vitrine-types and vitrine-server tests run in CI.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are vocabulary types with serde
+derives (tested by 9 round-trip + type-tag tests). JavaScript not
+mutation-testable.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-types/src/lib.rs`
+  (1 new struct, 2 new enum variants), `assets/bridge.js` (new functions
+  and callbacks), `assets/viewer.css` (theme overrides),
+  `crates/vitrine/examples/basic_viewer.rs` (new button + event handling)
+- All 13 Red Flags checked. No violations found.
+- RF2: AG Grid internals (`getColumnState`, `setColumnsVisible`, `colId`,
+  `hide`) contained in bridge.js. Rust types use `column_id`, `visible`.
+- RF6: `emitTableColumnsChanged` eliminates column-state-reading duplication.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 13 new names reviewed (TableColumnState, column_id, visible, width,
+  SetColumnVisibility, TableColumnsChanged, emitTableColumnsChanged,
+  onCellValueChanged, onSelectionChanged, onColumnVisible, onColumnResized,
+  language_column_visible, ToggleLanguageColumn)
+- All pass misunderstanding test. No banned words. Scope-proportionality OK.
+
+### Docs Review
+
+- All new Rust pub items have doc comments. `RUSTDOCFLAGS="-D missing_docs"`
+  passes for vitrine-types and vitrine-server.
+- Doc comments describe contracts, not implementations.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, click Load Table, verify editable Name column,
+  Ctrl/Shift-click for multi-select, Toggle Column hides/shows Language,
+  all events appear in log
+- Column reordering via drag-and-drop — out of scope
+- Export from table — out of scope
+- Context menu — out of scope
+- Custom cell renderers (e.g., tags as chips) — out of scope
+- Column picker UI — future session
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)

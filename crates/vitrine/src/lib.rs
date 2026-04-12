@@ -15,8 +15,8 @@ use std::collections::HashMap;
 pub use vitrine_server::ServerConfig;
 pub use vitrine_types::{
     ColumnType, ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay,
-    OverlayGeometry, OverlayStyle, PdfMode, Region, TableColumn, TableConfig, TableRow,
-    ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
+    OverlayGeometry, OverlayStyle, PdfMode, Region, TableColumn, TableColumnState, TableConfig,
+    TableRow, ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
 };
 
 /// Top-level manager that coordinates viewer windows and the local server.

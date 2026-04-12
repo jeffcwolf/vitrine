@@ -322,6 +322,21 @@ pub struct TableConfig {
     pub frozen_columns: Option<u32>,
 }
 
+/// Current state of a table column reported by the viewer.
+///
+/// Sent as part of `TableColumnsChanged` when column visibility or width
+/// changes in the AG Grid, allowing the host app to keep its column
+/// picker or layout state in sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableColumnState {
+    /// The column identifier matching `TableColumn::id`.
+    pub column_id: String,
+    /// Whether the column is currently visible.
+    pub visible: bool,
+    /// Current column width in pixels.
+    pub width: u32,
+}
+
 /// Commands sent from the Iced app to a viewer window via the IPC bridge.
 ///
 /// Each variant is serialized as JSON with a `"type"` field matching the
@@ -519,6 +534,17 @@ pub enum ViewerCommand {
     SetTableSelection {
         /// IDs of the rows to select.
         row_ids: Vec<String>,
+    },
+    /// Show or hide a table column by its ID.
+    ///
+    /// The column remains in the grid's column definitions — hiding it
+    /// removes it from the visible viewport, and showing it restores it.
+    /// Emits `TableColumnsChanged` after the visibility change is applied.
+    SetColumnVisibility {
+        /// The column `id` to show or hide.
+        column_id: String,
+        /// Whether the column should be visible.
+        visible: bool,
     },
     /// Close the viewer window.
     Close,
@@ -745,6 +771,15 @@ pub enum ViewerEvent {
         column_id: String,
         /// The filter value entered by the user.
         value: String,
+    },
+    /// The column layout changed in the table (visibility or width).
+    ///
+    /// Emitted after `SetColumnVisibility` is processed, or when the user
+    /// resizes or hides/shows columns via the AG Grid UI. The host app
+    /// can use this to sync a column picker or persist layout preferences.
+    TableColumnsChanged {
+        /// Current state of all columns in the grid.
+        columns: Vec<TableColumnState>,
     },
     /// A non-recoverable error occurred in the viewer.
     Error {
@@ -3235,6 +3270,127 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["type"], "TableFilterChanged");
+    }
+
+    // --- TableColumnState ---
+
+    #[test]
+    fn table_column_state_round_trip() {
+        let state = TableColumnState {
+            column_id: "name".into(),
+            visible: true,
+            width: 150,
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let back: TableColumnState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.column_id, "name", "column_id must survive round-trip");
+        assert_eq!(back.visible, true, "visible must survive round-trip");
+        assert_eq!(back.width, 150, "width must survive round-trip");
+    }
+
+    #[test]
+    fn table_column_state_fields_present_in_json() {
+        let state = TableColumnState {
+            column_id: "col-1".into(),
+            visible: false,
+            width: 200,
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["column_id"], "col-1");
+        assert_eq!(parsed["visible"], false);
+        assert_eq!(parsed["width"], 200);
+    }
+
+    // --- SetColumnVisibility command ---
+
+    #[test]
+    fn command_set_column_visibility_round_trip() {
+        let cmd = ViewerCommand::SetColumnVisibility {
+            column_id: "pages".into(),
+            visible: false,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: ViewerCommand = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerCommand::SetColumnVisibility { column_id, visible } => {
+                assert_eq!(column_id, "pages");
+                assert_eq!(visible, false);
+            }
+            other => panic!("expected SetColumnVisibility, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_set_column_visibility_has_type_tag() {
+        let cmd = ViewerCommand::SetColumnVisibility {
+            column_id: "x".into(),
+            visible: true,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "SetColumnVisibility");
+    }
+
+    // --- TableColumnsChanged event ---
+
+    #[test]
+    fn event_table_columns_changed_round_trip() {
+        let event = ViewerEvent::TableColumnsChanged {
+            columns: vec![
+                TableColumnState {
+                    column_id: "name".into(),
+                    visible: true,
+                    width: 200,
+                },
+                TableColumnState {
+                    column_id: "date".into(),
+                    visible: false,
+                    width: 120,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableColumnsChanged { columns } => {
+                assert_eq!(columns.len(), 2, "must preserve all column states");
+                assert_eq!(columns[0].column_id, "name");
+                assert_eq!(columns[0].visible, true);
+                assert_eq!(columns[0].width, 200);
+                assert_eq!(columns[1].column_id, "date");
+                assert_eq!(columns[1].visible, false);
+                assert_eq!(columns[1].width, 120);
+            }
+            other => panic!("expected TableColumnsChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn event_table_columns_changed_has_type_tag() {
+        let event = ViewerEvent::TableColumnsChanged {
+            columns: vec![TableColumnState {
+                column_id: "x".into(),
+                visible: true,
+                width: 100,
+            }],
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["type"], "TableColumnsChanged");
+    }
+
+    #[test]
+    fn event_table_columns_changed_empty_columns() {
+        let event = ViewerEvent::TableColumnsChanged { columns: vec![] };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: ViewerEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            ViewerEvent::TableColumnsChanged { columns } => {
+                assert_eq!(columns.len(), 0, "empty columns vec must round-trip");
+            }
+            other => panic!("expected TableColumnsChanged, got {other:?}"),
+        }
     }
 }
 

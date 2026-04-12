@@ -1,107 +1,99 @@
-# REFACTOR-EVIDENCE.md — Session 21
+# REFACTOR-EVIDENCE.md — Session 22
 
 ## Pass 1 — Ousterhout (structure)
 
-**Examined:** `crates/vitrine-types/src/lib.rs` (new `ColumnType`, `TableColumn`,
-`TableRow`, `TableConfig` types; `LoadTable`, `UpdateTableData`, `SetTableSelection`
-command variants; 7 new `ViewerEvent` variants), `crates/vitrine-server/src/lib.rs`
-(`AG_GRID_JS` constant, `lookup_embedded_asset` match arm), `assets/bridge.js`
-(new `switchToTableMode`, `handleLoadTable`, `handleUpdateTableData`,
-`handleSetTableSelection`, `agGridFilterForColumnType` functions),
-`assets/viewer.html` (table-container div, AG Grid script tag).
+**Examined:** `crates/vitrine-types/src/lib.rs` (new `TableColumnState` struct,
+`SetColumnVisibility` command variant, `TableColumnsChanged` event variant),
+`assets/bridge.js` (new `emitTableColumnsChanged` function, `onCellValueChanged`,
+`onSelectionChanged`, `onColumnVisible`, `onColumnResized` callbacks,
+`SetColumnVisibility` command handler), `assets/viewer.css` (AG Grid theme
+overrides), `crates/vitrine/examples/basic_viewer.rs` (editable column,
+multi-select, toggle column button, event logging).
 
 **Design Process Checklist (Part III):**
 
-- **What complexity does each new module/function hide?**
-  - `handleLoadTable` (JS): AG Grid `createGrid` API, column-def mapping from
-    Vitrine types to AG Grid format, row-data transformation with `_rowId` prefix,
-    event wiring (click, double-click, sort, filter), grid lifecycle management.
-    Callers send a single `LoadTable` JSON command.
-  - `handleUpdateTableData` (JS): row-data transformation and `setGridOption` call.
-    Callers send a `UpdateTableData` JSON command.
-  - `handleSetTableSelection` (JS): node iteration and selection state management.
-    Callers send row IDs without knowing AG Grid's node model.
-  - `switchToTableMode` (JS): container visibility toggling, PDF/OSD cleanup.
-    Follows existing pattern — callers call one function.
-  - `agGridFilterForColumnType` (JS): mapping from Vitrine ColumnType enum to
-    AG Grid filter identifiers. Hides AG Grid filter naming convention.
+- **What complexity does each new function hide?**
+  - `emitTableColumnsChanged` (JS): Reads AG Grid's `getColumnState()` internal
+    format (array of column state objects with colId, hide, width, sort, etc.),
+    maps it to Vitrine's `TableColumnState` (column_id, visible, width), and
+    sends a `TableColumnsChanged` event. Callers (onColumnVisible, onColumnResized)
+    call one function without knowing AG Grid's state format.
+  - `SetColumnVisibility` handler: 3-line handler delegates to
+    `_gridApi.setColumnsVisible()`. AG Grid's `onColumnVisible` callback fires
+    automatically, which calls `emitTableColumnsChanged` — no conjoined-method
+    anti-pattern.
+  - `onCellValueChanged` callback: Compares old/new values, extracts `_rowId`
+    and field name from AG Grid's event object, sends `TableCellEdited`.
+  - `onSelectionChanged` callback: Reads selected rows via `getSelectedRows()`,
+    extracts `_rowId` from each, sends `TableSelectionChanged`.
+  - `onColumnResized` callback: Filters on `event.finished` to avoid emitting
+    during drag. Only sends one event per resize operation.
 
-- **Can any module be deepened?** No. The Rust types are vocabulary types in
-  `vitrine-types` (shallow by design, ADR-001). The JS handlers each do one
-  substantive thing.
+- **Can any module be deepened?** No. The new Rust types are vocabulary types
+  in `vitrine-types` (shallow by design, ADR-001). The JS handlers each do one
+  thing and hide AG Grid internals behind Vitrine's event format.
 
-- **Does any function do more than one thing?** No. `handleLoadTable` coordinates
-  grid creation (mapping + creation + event wiring), but these are not separable
-  — they share the `gridOptions` object and must execute atomically.
+- **Red Flags checked:**
+  - RF1 (Shallow Module): All new code adds genuine behavior — not shallow wrappers.
+  - RF2 (Information Leakage): AG Grid internals (`getColumnState`, `setColumnsVisible`,
+    `getSelectedRows`) contained in bridge.js only. Rust types use Vitrine's own
+    vocabulary (`column_id`, not `colId`; `visible`, not `!hide`).
+  - RF5 (Pass-Through Method): No pass-through methods. `emitTableColumnsChanged`
+    transforms data before sending.
+  - RF6 (Repetition): `emitTableColumnsChanged` is called from two places
+    (onColumnVisible, onColumnResized) — eliminates what would otherwise be
+    duplicated column-state-reading logic.
+  - RF11 (Vague Name): No vague names. All names specific.
+  - RF12 (Hard to Describe): All functions describable without "and".
 
-- **Any pass-through methods?** No.
-
-- **Any temporal decomposition?** No.
-
-**Red Flags checked (all 13):** No violations found.
-- RF1 (Shallow Module): Vocabulary types are shallow by design (ADR-001).
-  JS handlers hide genuine AG Grid complexity.
-- RF2 (Information Leakage): AG Grid internals (`_rowId`, `agGrid.createGrid`,
-  `getColumnState`) are contained in bridge.js only.
-- RF7 (Special-General Mixture): `agGridFilterForColumnType` is a pure mapping
-  function with no special-case logic.
-- RF11 (Vague Name): No Manager/Handler/Processor names. `handleLoadTable`
-  follows the existing codebase `handle*` convention for command dispatch.
-- RF12 (Hard to Describe): Every function describable in one sentence without "and".
+**Finding:** No Red Flags. No structural changes needed.
 
 ## Pass 2 — ARC names (surface)
 
-**Names reviewed (19 new names):**
+**Names reviewed:** TableColumnState, column_id, visible, width,
+SetColumnVisibility, TableColumnsChanged, emitTableColumnsChanged,
+onCellValueChanged, onSelectionChanged, onColumnVisible, onColumnResized,
+language_column_visible, ToggleLanguageColumn.
 
-| Name | Misunderstanding test | Verdict |
-|---|---|---|
-| `ColumnType` | Could be confused with data type? No — `column_type` field on `TableColumn` anchors context | Pass |
-| `TableColumn` | Unambiguous — a column definition for a table | Pass |
-| `TableRow` | Unambiguous — a data row for a table | Pass |
-| `TableConfig` | Unambiguous — configuration for table display | Pass |
-| `LoadTable` | Could mean "load from table"? No — follows `LoadImage`/`LoadPdf` pattern (load content into viewer) | Pass |
-| `UpdateTableData` | Clear — replaces row data | Pass |
-| `SetTableSelection` | Clear — programmatically sets selection | Pass |
-| `TableReady` | Follows `Ready` pattern — table is rendered | Pass |
-| `TableRowClicked` | Clear event name | Pass |
-| `TableRowDoubleClicked` | Clear event name | Pass |
-| `TableCellEdited` | Clear event name | Pass |
-| `TableSelectionChanged` | Clear event name | Pass |
-| `TableSortChanged` | Clear event name | Pass |
-| `TableFilterChanged` | Clear event name | Pass |
-| `_gridApi` | Follows `_pdfDoc` convention for module-level state | Pass |
-| `_tableConfig` | Follows `_pdfFilename` convention | Pass |
-| `switchToTableMode` | Follows `switchToImageMode`/`switchToPdfMode` pattern | Pass |
-| `handleLoadTable` | Follows `handleExtractionComplete` pattern | Pass |
-| `agGridFilterForColumnType` | Describes the mapping precisely | Pass |
+**Misunderstanding test:**
+- `TableColumnState` — could "state" be confused with "stateful component"? No,
+  in context of `TableColumnsChanged { columns: Vec<TableColumnState> }` it is
+  clearly a snapshot of column properties. Matches Vitrine pattern (data struct
+  inside an event).
+- `emitTableColumnsChanged` — "emit" + event name. Could be confused with
+  defining the event? No, "emit" consistently means "send" in this codebase
+  (sendEvent is the underlying call). Follows JS event-emitter convention.
+- `language_column_visible` — boolean, affirmative name. Clear in context of
+  the example app's toggle button.
 
-**Banned words check:** No occurrences of `get`, `process`, `handle` (except in
-existing convention `handle*` for command dispatch), `check`, `data` (except in
-`UpdateTableData` where it specifically means "replace the data"), `info`, `item`, `flag`.
+**Banned words check:** No banned words found. "handle" appears in existing
+function names (handleLoadTable convention) but not in new code.
 
-**Scope-proportionality:** All wide-scope names are multi-word and precise.
-Module-private `_gridApi` uses short name appropriate for file-level scope.
+**Scope-proportionality:** Field names (column_id, visible, width) are short,
+appropriate for struct scope. Function names (emitTableColumnsChanged) are
+descriptive, appropriate for module scope.
+
+**Finding:** No naming changes needed. All names pass misunderstanding test.
 
 ## Pass 3 — ARC expression (surface)
 
 **Comments audited:**
-- No comments that restate code in new JS functions.
-- JSDoc comments on all new functions describe contract (what the function does),
-  not implementation (how it does it).
-- Inline comment in `handleLoadTable` for `_rowId` field prefix is a decision
-  comment (why this convention exists) — retained.
+- No comments in new code restate what the code does.
+- Doc comments on `TableColumnState`, `SetColumnVisibility`, `TableColumnsChanged`
+  describe contracts (what the type represents, when the event is emitted) not
+  implementation details.
+- JSDoc on `emitTableColumnsChanged` describes what it does and when it's called.
 
 **Guard clauses:**
-- `handleUpdateTableData`: guard clause returns early if `!_gridApi`.
-- `handleSetTableSelection`: guard clause returns early if `!_gridApi`.
-- `handleLoadTable`: no guard needed — always creates new grid.
+- `emitTableColumnsChanged`: `if (!_gridApi) return;` — early return at top, correct.
+- `onColumnResized`: `if (event.finished)` — guard ensures only final resize
+  emits an event. AG Grid fires many events during column drag.
+- `onCellValueChanged`: `if (event.oldValue !== event.newValue)` — guard avoids
+  spurious events when a cell edit is committed without changes.
 
-**One function, one thing:**
-- `agGridFilterForColumnType`: pure mapping, one thing.
-- `handleLoadTable`: grid creation (single cohesive operation).
-- `handleUpdateTableData`: row data replacement.
-- `handleSetTableSelection`: selection state update.
+**Control flow:**
+- No nested conditions that could be flattened.
+- No complex boolean expressions requiring named explaining variables.
+- Each callback function does one thing at one level of abstraction.
 
-**Complex boolean conditions:** None in new code.
-
-**No changes made during refactor.** Code as written passes all three passes.
+**Finding:** No expression changes needed.

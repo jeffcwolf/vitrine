@@ -481,6 +481,46 @@ html, body {
     border: 1px solid #5a2a2a;
 }
 
+/* AG Grid table overrides — harmonise with Vitrine's dark theme */
+.ag-theme-alpine {
+    --ag-background-color: #1a1a1a;
+    --ag-header-background-color: #2a2a2a;
+    --ag-header-foreground-color: #ddd;
+    --ag-foreground-color: #ccc;
+    --ag-row-hover-color: #2a2a2a;
+    --ag-selected-row-background-color: #2a4a7a;
+    --ag-border-color: #444;
+    --ag-secondary-border-color: #333;
+    --ag-row-border-color: #333;
+    --ag-odd-row-background-color: #1e1e1e;
+    --ag-header-cell-hover-background-color: #333;
+    --ag-range-selection-border-color: #5b9bd5;
+    --ag-input-focus-border-color: #5b9bd5;
+    --ag-checkbox-checked-color: #5b9bd5;
+    --ag-font-family: sans-serif;
+    --ag-font-size: 13px;
+    --ag-header-height: 36px;
+    --ag-cell-horizontal-padding: 10px;
+}
+
+.ag-theme-alpine .ag-header-cell-label {
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+
+.ag-theme-alpine .ag-cell-inline-editing {
+    background: #222;
+    color: #fff;
+}
+
+.ag-theme-alpine .ag-text-field-input {
+    background: #222;
+    color: #fff;
+    border-color: #5b9bd5;
+}
+
 #status {
     position: fixed;
     bottom: 8px;

@@ -18,8 +18,8 @@ use iced::{Element, Subscription, Task};
 
 use vitrine::{
     ColumnType, ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay,
-    OverlayGeometry, OverlayStyle, Region, ServerConfig, TableColumn, TableConfig, TableRow,
-    ViewerCommand, ViewerConfig, ViewerEvent, ViewerId, ViewerManager,
+    OverlayGeometry, OverlayStyle, Region, ServerConfig, TableColumn, TableColumnState,
+    TableConfig, TableRow, ViewerCommand, ViewerConfig, ViewerEvent, ViewerId, ViewerManager,
 };
 
 fn main() -> iced::Result {
@@ -35,6 +35,7 @@ struct App {
     image_path: String,
     manifest_url: String,
     event_log: Vec<String>,
+    language_column_visible: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +51,7 @@ enum Message {
     SendTestMetadata,
     ToggleControls,
     LoadTable,
+    ToggleLanguageColumn,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
     Tick,
@@ -63,6 +65,7 @@ impl App {
             image_path: String::new(),
             manifest_url: String::new(),
             event_log: Vec::new(),
+            language_column_visible: true,
         };
         (app, Task::none())
     }
@@ -96,6 +99,17 @@ impl App {
                 self.event_log.push("Sent SetControlsVisible(true)".into());
             }
             Message::LoadTable => self.load_sample_table(),
+            Message::ToggleLanguageColumn => {
+                self.language_column_visible = !self.language_column_visible;
+                self.send_to_viewer(ViewerCommand::SetColumnVisibility {
+                    column_id: "language".into(),
+                    visible: self.language_column_visible,
+                });
+                self.event_log.push(format!(
+                    "Toggled language column: visible={}",
+                    self.language_column_visible
+                ));
+            }
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
                     region: Region {
@@ -127,6 +141,30 @@ impl App {
                             ViewerEvent::AllRegionsCleared => {
                                 self.event_log
                                     .push("  -> All segmentation regions cleared by user".into());
+                            }
+                            ViewerEvent::TableCellEdited {
+                                row_id,
+                                column_id,
+                                old_value,
+                                new_value,
+                            } => {
+                                self.event_log.push(format!(
+                                    "  -> Cell edited: row={row_id} col={column_id} \
+                                     '{old_value}' -> '{new_value}'"
+                                ));
+                            }
+                            ViewerEvent::TableSelectionChanged { row_ids } => {
+                                self.event_log.push(format!(
+                                    "  -> Selection changed: {} rows selected",
+                                    row_ids.len()
+                                ));
+                            }
+                            ViewerEvent::TableColumnsChanged { columns } => {
+                                let visible_count = columns.iter().filter(|c| c.visible).count();
+                                self.event_log.push(format!(
+                                    "  -> Columns changed: {visible_count}/{} visible",
+                                    columns.len()
+                                ));
                             }
                             _ => {}
                         }
@@ -196,6 +234,7 @@ impl App {
             button("Toggle Meta").on_press(Message::ToggleMetadata),
             button("Controls").on_press(Message::ToggleControls),
             button("Load Table").on_press(Message::LoadTable),
+            button("Toggle Column").on_press(Message::ToggleLanguageColumn),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);
@@ -461,6 +500,7 @@ impl App {
                 id: "name".into(),
                 label: "Name".into(),
                 column_type: ColumnType::Text,
+                editable: true,
                 ..TableColumn::default()
             },
             TableColumn {
@@ -525,7 +565,11 @@ impl App {
         self.send_to_viewer(ViewerCommand::LoadTable {
             columns,
             rows,
-            config: TableConfig::default(),
+            config: TableConfig {
+                enable_multi_select: true,
+                enable_inline_edit: true,
+                ..TableConfig::default()
+            },
         });
         self.event_log
             .push(format!("Sent LoadTable with {row_count} rows"));
