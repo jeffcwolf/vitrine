@@ -127,6 +127,13 @@ pub struct TableConfig {
     pub frozen_columns: Option<u32>,
 }
 
+/// Current state of a table column (for column picker sync).
+pub struct TableColumnState {
+    pub column_id: String,
+    pub visible: bool,
+    pub width: u32,
+}
+
 /// Commands sent from the Iced app to a viewer window.
 pub enum ViewerCommand {
     LoadImage { source: ImageSource },
@@ -143,6 +150,7 @@ pub enum ViewerCommand {
     LoadTable { columns: Vec<TableColumn>, rows: Vec<TableRow>, config: TableConfig },
     UpdateTableData { rows: Vec<TableRow> },
     SetTableSelection { row_ids: Vec<String> },
+    SetColumnVisibility { column_id: String, visible: bool },
 }
 
 /// Events sent from a viewer window back to the Iced app.
@@ -166,6 +174,7 @@ pub enum ViewerEvent {
     TableSelectionChanged { row_ids: Vec<String> },
     TableSortChanged { column_id: String, ascending: bool },
     TableFilterChanged { column_id: String, value: String },
+    TableColumnsChanged { columns: Vec<TableColumnState> },
     Error { message: String },
 }
 ```
@@ -369,7 +378,7 @@ pub enum VitrineError {
 
 | Crate | Hides |
 |---|---|
-| vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol, table column type mapping to AG Grid filter identifiers |
+| vitrine-types | Serde serialization attributes, JSON field naming conventions, coordinate normalization invariants (0.0–1.0 range enforcement), enum tag format for IPC wire protocol, table column type mapping to AG Grid filter identifiers, TableColumnState as a snapshot type decoupled from AG Grid's internal column state representation |
 | vitrine-window | Wry webview creation and platform-specific configuration (WebKit vs WebView2 vs WebKitGTK), command queuing and script evaluation via `process_commands()`, HTML/JS/CSS asset embedding and injection, IPC message deserialization from `postMessage`, JavaScript `handleCommand` dispatch protocol, coordinate conversion between normalized and OpenSeadragon viewport systems, drawing mode state machine (gesture tracking, minimum-size filtering, overlay creation, id generation), overlay deletion mechanics (right-click hit testing, keyboard shortcut handling, selected-overlay tracking). The library does **not** own or create an event loop — the caller provides a window handle via `raw-window-handle` and drives the event loop. |
 | vitrine-server | Axum server setup and routing, IIIF Image API 3.0 parameter parsing (`region`, `size`, `rotation`, `quality`, `format`), on-the-fly tile extraction and resizing via the `image` crate, tile pyramid generation and disk cache layout (hash-based directory naming, scale levels, tile grid), PDF rasterization via MuPDF/pdfium FFI, PDF text-extraction heuristic for born-digital vs scanned detection, cache invalidation via source-file hashing, AG Grid Community JS vendoring and asset serving |
 | vitrine | Coordination between the local server and viewer windows (passing the server port at window creation), `ViewerId` allocation and routing, lifecycle ordering (server starts before windows open, windows close before server shuts down), aggregation of per-window event channels into a single polling interface |

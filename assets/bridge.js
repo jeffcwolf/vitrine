@@ -1527,6 +1527,12 @@ function handleCommand(commandJson) {
                 handleSetTableSelection(commandJson);
                 break;
 
+            case "SetColumnVisibility":
+                if (_gridApi) {
+                    _gridApi.setColumnsVisible([commandJson.column_id], commandJson.visible);
+                }
+                break;
+
             default: {
                 console.log("Unhandled command:", type);
                 var statusEl = document.getElementById("status");
@@ -3918,6 +3924,26 @@ function agGridFilterForColumnType(columnType) {
 }
 
 /**
+ * Emit a TableColumnsChanged event with the current column state.
+ * Called after column visibility or resize changes in AG Grid.
+ */
+function emitTableColumnsChanged() {
+    if (!_gridApi) return;
+    var colState = _gridApi.getColumnState();
+    var columns = colState.map(function (cs) {
+        return {
+            column_id: cs.colId,
+            visible: !cs.hide,
+            width: cs.width || 0
+        };
+    });
+    sendEvent({
+        type: "TableColumnsChanged",
+        columns: columns
+    });
+}
+
+/**
  * Handle the LoadTable command. Switches to table mode, creates an AG Grid
  * with the specified columns and rows, and emits TableReady.
  * @param {Object} command - The full LoadTable command object.
@@ -3996,6 +4022,33 @@ function handleLoadTable(command) {
                         value: filterModel[col].filter || ""
                     });
                 }
+            }
+        },
+        onCellValueChanged: function (event) {
+            if (event.oldValue !== event.newValue) {
+                sendEvent({
+                    type: "TableCellEdited",
+                    row_id: event.data._rowId,
+                    column_id: event.colDef.field,
+                    old_value: String(event.oldValue || ""),
+                    new_value: String(event.newValue || "")
+                });
+            }
+        },
+        onSelectionChanged: function (event) {
+            var selectedIds = event.api.getSelectedRows()
+                .map(function (row) { return row._rowId; });
+            sendEvent({
+                type: "TableSelectionChanged",
+                row_ids: selectedIds
+            });
+        },
+        onColumnVisible: function () {
+            emitTableColumnsChanged();
+        },
+        onColumnResized: function (event) {
+            if (event.finished) {
+                emitTableColumnsChanged();
             }
         }
     };
