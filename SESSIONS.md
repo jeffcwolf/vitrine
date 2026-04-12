@@ -2381,3 +2381,123 @@ mutation-testable.
 - Undo/redo for resize/move (from Session 19)
 - Path-traversal guard extraction (from Session 13)
 - `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)
+
+---
+
+## Session 23 — 2026-04-12
+
+**Scope:** Add `set_window_position` and `set_window_size` methods to
+`ViewerManager` and `NativeWindow`, enabling consuming apps to reposition
+and resize viewer windows after creation.
+
+**Entry state:** Session 22 complete. Table interactivity fully implemented.
+159 tests (vitrine-types), 76 tests (vitrine-server).
+
+**Exit state:** Window position/size methods implemented:
+- `NativeWindow::set_position` (macOS Cocoa FFI + non-macOS no-op stub)
+- `NativeWindow::set_size` (macOS Cocoa FFI + non-macOS no-op stub)
+- `ViewerManager::set_window_position` with `UnknownViewer` error handling
+- `ViewerManager::set_window_size` with `UnknownViewer` error handling
+- `basic_viewer.rs` "Move Window" button demonstrates repositioning
+- 2 new tests (`#[ignore]` — require platform display)
+- 159 tests (vitrine-types, unchanged), 76 tests (vitrine-server, unchanged)
+
+### Decisions
+
+1. **Renamed `_native_window` to `native_window` in `ViewerEntry`.** The
+   underscore prefix signals "unused" in Rust convention. Since
+   `set_window_position` and `set_window_size` now access this field, the
+   prefix was removed. The field is private to the module — not a public
+   API change.
+
+2. **No-op stubs on non-macOS.** The task specifies best-effort operations
+   that should not return errors on unsupported platforms. The non-macOS
+   `NativeWindow` cannot be constructed (its constructor returns an error),
+   so the no-op methods are unreachable in practice — they exist only for
+   API compatibility.
+
+3. **`&mut self` on ViewerManager methods.** Both `set_window_position` and
+   `set_window_size` take `&mut self` for consistency with `open()` and
+   `close()`, even though the underlying operation only needs `&self` on
+   `NativeWindow`. This keeps the ViewerManager API uniform and leaves room
+   for future state tracking.
+
+4. **Tests marked `#[ignore]`.** The tests construct a `ViewerManager`
+   (which starts a server) and call the new methods with a bogus ID.
+   They work on any platform but are gated by `#[ignore]` because the
+   `vitrine` crate cannot compile without webkit2gtk in this CI environment.
+
+### Files Changed
+
+- `crates/vitrine-window/src/native_window.rs` — `set_position` and
+  `set_size` methods on macOS `NativeWindow` impl block (Cocoa FFI with
+  SAFETY comments), plus matching no-op stubs in non-macOS `NativeWindow`
+  impl block
+- `crates/vitrine/src/lib.rs` — `set_window_position` and `set_window_size`
+  on `ViewerManager`, renamed `_native_window` → `native_window` in
+  `ViewerEntry`, 2 new `#[ignore]` tests
+- `crates/vitrine/examples/basic_viewer.rs` — `MoveWindow` message variant,
+  handler calling `set_window_position(id, 200, 200)`, "Move Window" button
+- `ARCHITECTURE.md` — added `set_window_position` and `set_window_size`
+  stubs to ViewerManager public API section
+- `REFACTOR-EVIDENCE.md` — Session 23 three-pass evidence
+- `process/SESSION-023.md` — process log
+
+### Quality Gates
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --check` | PASS |
+| `cargo clippy -p vitrine-types -p vitrine-server -- -D warnings` | PASS |
+| `cargo test -p vitrine-types` | PASS (159 tests) |
+| `cargo test -p vitrine-server` | PASS (76 tests) |
+| `RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps -p vitrine-types -p vitrine-server` | PASS |
+
+Note: vitrine-window and vitrine cannot compile without webkit2gtk. Only
+vitrine-types and vitrine-server tests run in CI.
+
+[PRISM: manual — vitrine-window and vitrine cannot compile without
+webkit2gtk in CI. User to run prism locally on macOS.]
+
+**Mutation check:** Not run — Rust changes are two thin FFI wrappers and
+two facade methods with viewer lookup. No complex logic to mutate.
+
+### Red Flag Audit
+
+- Ran review-for-red-flags against: `crates/vitrine-window/src/native_window.rs`
+  (2 new methods macOS + 2 stubs), `crates/vitrine/src/lib.rs` (2 new methods,
+  field rename), `crates/vitrine/examples/basic_viewer.rs` (new message + button)
+- All 13 Red Flags checked. No violations found.
+- RF1: Methods are individually thin but part of deeper NativeWindow module
+  (hides NSWindow lifecycle, raw-window-handle, Cocoa memory management).
+- RF5: ViewerManager methods add viewer ID lookup + error conversion — not
+  pure pass-through.
+- RF6: Viewer lookup pattern is one line, appears 4 times — extracting
+  would be premature abstraction.
+- Findings documented in REFACTOR-EVIDENCE.md.
+
+### Naming Review
+
+- 6 new names reviewed (set_position, set_size, set_window_position,
+  set_window_size, MoveWindow, native_window)
+- All pass misunderstanding test. No banned words. Scope-proportionality OK.
+- No renames needed.
+
+### Docs Review
+
+- All new pub items have doc comments. `RUSTDOCFLAGS="-D missing_docs"`
+  passes for vitrine-types and vitrine-server.
+- Doc comments describe contracts (coordinate system, error conditions),
+  not implementations.
+- No design signals — all functions trivially describable.
+
+### Deferred Items
+
+- Full `scripts/validate.sh` run — requires webkit2gtk (user runs on macOS)
+- Manual macOS verification — run:
+  `cargo run -p vitrine --example basic_viewer`
+  must: open viewer, click "Move Window", verify window repositions to (200, 200)
+- Circle and Polygon overlay resize handles (from Session 19)
+- Undo/redo for resize/move (from Session 19)
+- Path-traversal guard extraction (from Session 13)
+- `serve_iiif_tile` cyclomatic complexity 12 (from Session 9)

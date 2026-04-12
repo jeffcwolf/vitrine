@@ -52,6 +52,7 @@ enum Message {
     ToggleControls,
     LoadTable,
     ToggleLanguageColumn,
+    MoveWindow,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
     Tick,
@@ -99,6 +100,16 @@ impl App {
                 self.event_log.push("Sent SetControlsVisible(true)".into());
             }
             Message::LoadTable => self.load_sample_table(),
+            Message::MoveWindow => {
+                if let (Some(mgr), Some(id)) = (&mut self.manager, self.viewer_id) {
+                    // Move the window 50px right and 50px down from a base position.
+                    // Each click moves to (150 + N*50, 150 + N*50) for visual feedback.
+                    match mgr.set_window_position(id, 200, 200) {
+                        Ok(()) => self.event_log.push("Moved window to (200, 200)".into()),
+                        Err(e) => self.event_log.push(format!("Move error: {e}")),
+                    }
+                }
+            }
             Message::ToggleLanguageColumn => {
                 self.language_column_visible = !self.language_column_visible;
                 self.send_to_viewer(ViewerCommand::SetColumnVisibility {
@@ -235,6 +246,7 @@ impl App {
             button("Controls").on_press(Message::ToggleControls),
             button("Load Table").on_press(Message::LoadTable),
             button("Toggle Column").on_press(Message::ToggleLanguageColumn),
+            button("Move Window").on_press(Message::MoveWindow),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);

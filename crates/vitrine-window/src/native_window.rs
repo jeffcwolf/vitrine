@@ -131,6 +131,36 @@ mod macos {
         }
     }
 
+    impl NativeWindow {
+        /// Reposition the window to the given screen coordinates.
+        ///
+        /// Coordinates use macOS convention (origin at bottom-left of primary
+        /// screen). The consuming app is responsible for coordinate conversion
+        /// if needed.
+        pub fn set_position(&self, x: i32, y: i32) {
+            // SAFETY: setFrameOrigin_ is a standard NSWindow method that
+            // moves the window. The ns_window pointer is valid for the
+            // lifetime of self (owned and released on drop).
+            unsafe {
+                let origin = NSPoint::new(f64::from(x), f64::from(y));
+                self.ns_window.setFrameOrigin_(origin);
+            }
+        }
+
+        /// Resize the window's content area to the given dimensions.
+        ///
+        /// The title bar (if present) is not included in the height.
+        pub fn set_size(&self, width: u32, height: u32) {
+            // SAFETY: setContentSize_ is a standard NSWindow method that
+            // resizes the content area. The ns_window pointer is valid for
+            // the lifetime of self (owned and released on drop).
+            unsafe {
+                let size = NSSize::new(f64::from(width), f64::from(height));
+                self.ns_window.setContentSize_(size);
+            }
+        }
+    }
+
     impl HasWindowHandle for NativeWindow {
         fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
             // SAFETY: The ns_view pointer is valid for the lifetime of self
@@ -212,6 +242,27 @@ pub fn create_native_window(
 /// (`gtk::Window`) is planned for Session 13.
 pub struct NativeWindow {
     _private: (),
+}
+
+#[cfg(not(target_os = "macos"))]
+impl NativeWindow {
+    /// Reposition the window (no-op on unsupported platforms).
+    ///
+    /// Native window creation is not yet supported on this platform, so
+    /// this method cannot be called on a live window. Provided for API
+    /// compatibility.
+    pub fn set_position(&self, _x: i32, _y: i32) {
+        // No-op: NativeWindow cannot be constructed on this platform.
+    }
+
+    /// Resize the window (no-op on unsupported platforms).
+    ///
+    /// Native window creation is not yet supported on this platform, so
+    /// this method cannot be called on a live window. Provided for API
+    /// compatibility.
+    pub fn set_size(&self, _width: u32, _height: u32) {
+        // No-op: NativeWindow cannot be constructed on this platform.
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
