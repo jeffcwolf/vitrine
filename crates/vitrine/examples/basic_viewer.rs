@@ -17,9 +17,9 @@ use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Element, Subscription, Task};
 
 use vitrine::{
-    ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay, OverlayGeometry,
-    OverlayStyle, Region, ServerConfig, ViewerCommand, ViewerConfig, ViewerEvent, ViewerId,
-    ViewerManager,
+    ColumnType, ImageSetEntry, ImageSource, MetadataEntry, MetadataSection, Overlay,
+    OverlayGeometry, OverlayStyle, Region, ServerConfig, TableColumn, TableConfig, TableRow,
+    ViewerCommand, ViewerConfig, ViewerEvent, ViewerId, ViewerManager,
 };
 
 fn main() -> iced::Result {
@@ -49,6 +49,7 @@ enum Message {
     ToggleMetadata,
     SendTestMetadata,
     ToggleControls,
+    LoadTable,
     ImagePathChanged(String),
     ManifestUrlChanged(String),
     Tick,
@@ -94,6 +95,7 @@ impl App {
                 self.send_to_viewer(ViewerCommand::SetControlsVisible { visible: true });
                 self.event_log.push("Sent SetControlsVisible(true)".into());
             }
+            Message::LoadTable => self.load_sample_table(),
             Message::NavigateToCenter => {
                 self.send_to_viewer(ViewerCommand::NavigateTo {
                     region: Region {
@@ -193,6 +195,7 @@ impl App {
             button("Metadata").on_press(Message::SendTestMetadata),
             button("Toggle Meta").on_press(Message::ToggleMetadata),
             button("Controls").on_press(Message::ToggleControls),
+            button("Load Table").on_press(Message::LoadTable),
             button("Close").on_press(Message::CloseViewer),
         ]
         .spacing(10);
@@ -448,6 +451,84 @@ impl App {
         });
         self.send_to_viewer(ViewerCommand::SetMetadataVisible { visible: true });
         self.event_log.push("Sent test metadata".into());
+    }
+
+    fn load_sample_table(&mut self) {
+        use std::collections::HashMap;
+
+        let columns = vec![
+            TableColumn {
+                id: "name".into(),
+                label: "Name".into(),
+                column_type: ColumnType::Text,
+                ..TableColumn::default()
+            },
+            TableColumn {
+                id: "date".into(),
+                label: "Date".into(),
+                column_type: ColumnType::Date,
+                width: Some(120),
+                ..TableColumn::default()
+            },
+            TableColumn {
+                id: "pages".into(),
+                label: "Pages".into(),
+                column_type: ColumnType::Number,
+                width: Some(80),
+                ..TableColumn::default()
+            },
+            TableColumn {
+                id: "language".into(),
+                label: "Language".into(),
+                column_type: ColumnType::Tag,
+                width: Some(100),
+                ..TableColumn::default()
+            },
+            TableColumn {
+                id: "digitized".into(),
+                label: "Digitized".into(),
+                column_type: ColumnType::Boolean,
+                width: Some(90),
+                ..TableColumn::default()
+            },
+        ];
+
+        let sample_data: Vec<(&str, &str, &str, &str, &str)> = vec![
+            ("Codex Sinaiticus", "330", "743", "Greek", "true"),
+            ("Book of Kells", "800", "680", "Latin", "true"),
+            ("Dead Sea Scrolls", "-200", "972", "Hebrew", "true"),
+            ("Voynich Manuscript", "1420", "240", "Unknown", "true"),
+            ("Gutenberg Bible", "1455", "1282", "Latin", "true"),
+            ("Diamond Sutra", "868", "1", "Chinese", "true"),
+            ("Domesday Book", "1086", "413", "Latin", "false"),
+            ("Magna Carta", "1215", "1", "Latin", "true"),
+        ];
+
+        let rows: Vec<TableRow> = sample_data
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, date, pages, lang, digitized))| {
+                let mut cells = HashMap::new();
+                cells.insert("name".into(), name.into());
+                cells.insert("date".into(), date.into());
+                cells.insert("pages".into(), pages.into());
+                cells.insert("language".into(), lang.into());
+                cells.insert("digitized".into(), digitized.into());
+                TableRow {
+                    id: format!("ms-{i}"),
+                    cells,
+                }
+            })
+            .collect();
+
+        let row_count = rows.len();
+        self.send_to_viewer(ViewerCommand::LoadTable {
+            columns,
+            rows,
+            config: TableConfig::default(),
+        });
+        self.event_log
+            .push(format!("Sent LoadTable with {row_count} rows"));
     }
 
     fn send_to_viewer(&self, command: ViewerCommand) {
