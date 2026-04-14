@@ -1,13 +1,14 @@
 # CLAUDE.md — vitrine
 
 ## MANDATORY PRE-FLIGHT (do this before ANY other action)
-
 1. Run `git submodule update --init --recursive` to ensure `livery/`
    is populated. If the directory is empty, do NOT proceed.
-2. Read `livery/CLAUDE-base.md` in full. It is the base constitution.
-3. Read `SPEC.md` for what this project does and does not do.
-4. Read `ARCHITECTURE.md` for the crate structure and boundaries.
-5. Read the last 2–3 entries of `SESSIONS.md` (if it exists).
+2. Run `bash livery/bin/setup-stubs` to ensure sibling dependency
+   stubs are in place (no-op when real repos are present).
+3. Read `livery/CLAUDE-base.md` in full. It is the base constitution.
+4. Read `SPEC.md` for what this project does and does not do.
+5. Read `ARCHITECTURE.md` for the crate structure and boundaries.
+6. Read the last 2–3 entries of `SESSIONS.md` (if it exists).
 
 > **Extends:** `livery/CLAUDE-base.md` — that file governs design
 > philosophy, TDD workflow, quality gates, and coding standards. This
